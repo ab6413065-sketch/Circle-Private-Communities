@@ -24,21 +24,21 @@ android {
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
   // and updating Android apps in AI Studio.
-  signingConfigs {
-    create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
-      storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
+      signingConfigs {
+        create("release") {
+            storeFile = file("circle-release.keystore")
+            storePassword = "circle123"
+            keyAlias = "circlekey"
+            keyPassword = "circle123"
+        }
+        create("debugConfig") {
+            storeFile = file("circle-release.keystore")
+            storePassword = "circle123"
+            keyAlias = "circlekey"
+            keyPassword = "circle123"
+        }
     }
-    create("debugConfig") {
-      storeFile = file("${rootDir}/debug.keystore")
-      storePassword = "android"
-      keyAlias = "androiddebugkey"
-      keyPassword = "android"
-    }
-  }
+
 
   buildTypes {
     release {
