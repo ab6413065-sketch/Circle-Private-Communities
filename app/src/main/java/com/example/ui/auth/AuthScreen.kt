@@ -57,6 +57,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.example.ui.components.CircleLogoMark
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
@@ -134,15 +135,21 @@ fun onGoogleSignInClicked(
         onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
         return
     }
-    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-    val request = GetCredentialRequest.Builder()
-        .addCredentialOption(signInOption)
+
+    val googleIdOption = GetGoogleIdOption.Builder()
+        .setFilterByAuthorizedAccounts(false)
+        .setServerClientId(clientId)
+        .setAutoSelectEnabled(false)
+        .build()
+
+    val primaryRequest = GetCredentialRequest.Builder()
+        .addCredentialOption(googleIdOption)
         .build()
 
     scope.launch {
+        val activityContext = context as? Activity ?: context
         try {
-            val activityContext = context as? Activity ?: context
-            val cred = credentialManager.getCredential(activityContext, request).credential
+            val cred = credentialManager.getCredential(activityContext, primaryRequest).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
@@ -150,9 +157,27 @@ fun onGoogleSignInClicked(
             } else {
                 onAuthError("Unexpected credential type received.")
             }
+        } catch (e: NoCredentialException) {
+            try {
+                val fallbackOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+                val fallbackRequest = GetCredentialRequest.Builder()
+                    .addCredentialOption(fallbackOption)
+                    .build()
+                val cred = credentialManager.getCredential(activityContext, fallbackRequest).credential
+                if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                    val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                    Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                    onAuthSuccess()
+                } else {
+                    onAuthError("Unexpected credential type received.")
+                }
+            } catch (fallbackEx: Exception) {
+                Log.e("Auth", "Fallback Google Sign-In failed", fallbackEx)
+                onAuthError("Sign in failed: ${fallbackEx.localizedMessage ?: "No Google account found"}")
+            }
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthError("Cancelled/Error: ${e.message ?: "No credentials available (Check SHA-1 & Web Client ID)"}")
+            onAuthError("Cancelled/Error: ${e.message ?: "Sign-in cancelled"}")
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
             onAuthError("Error (${e.javaClass.simpleName}): ${e.localizedMessage ?: "Sign in failed."}")
