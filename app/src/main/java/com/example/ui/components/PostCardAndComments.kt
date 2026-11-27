@@ -61,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -123,7 +124,7 @@ fun UnifiedPostCard(
     var menuExpanded by remember { mutableStateOf(false) }
     var showFullMedia by remember { mutableStateOf(false) }
     var showVideoPlayer by remember { mutableStateOf(false) }
-    var fullscreenVideoStartMs by remember { mutableStateOf(0) }
+    var fullscreenVideoStartMs by remember { mutableLongStateOf(0L) }
     var showShareDialog by remember { mutableStateOf(false) }
     var showReportDialog by remember { mutableStateOf(false) }
     var showEditDialog by remember { mutableStateOf(false) }
@@ -146,7 +147,7 @@ fun UnifiedPostCard(
             initialPositionMs = fullscreenVideoStartMs,
             onDismiss = {
                 showVideoPlayer = false
-                fullscreenVideoStartMs = 0
+                fullscreenVideoStartMs = 0L
             }
         )
     }
@@ -489,7 +490,7 @@ fun UnifiedPostCard(
                     durationSec = item.videoDurationSec,
                     defaultAspectRatio = if (item.postType == "SHORT_VIDEO") 4f / 5f else 16f / 9f,
                     cornerRadius = 16.dp,
-                    onExpandFullscreen = { posMs ->
+                    onExpandFullscreen = { posMs: Long ->
                         fullscreenVideoStartMs = posMs
                         showVideoPlayer = true
                     }

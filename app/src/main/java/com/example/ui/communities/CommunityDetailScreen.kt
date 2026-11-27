@@ -71,6 +71,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -395,7 +396,7 @@ private fun CommunityChatTab(
     var reportMsgTarget by remember { mutableStateOf<CommunityMessage?>(null) }
     var showVideoUrlDialog by remember { mutableStateOf(false) }
     var fullscreenVideoMsg by remember { mutableStateOf<Pair<String?, CommunityMessage>?>(null) }
-    var fullscreenVideoStartMs by remember { mutableIntStateOf(0) }
+    var fullscreenVideoStartMs by remember { mutableLongStateOf(0L) }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -425,7 +426,7 @@ private fun CommunityChatTab(
             initialPositionMs = fullscreenVideoStartMs,
             onDismiss = {
                 fullscreenVideoMsg = null
-                fullscreenVideoStartMs = 0
+                fullscreenVideoStartMs = 0L
             }
         )
     }
@@ -585,7 +586,7 @@ private fun CommunityChatTab(
                                             videoUrl = chatVideoUrl,
                                             thumbnailBase64 = msg.mediaData,
                                             cornerRadius = 10.dp,
-                                            onExpandFullscreen = { posMs ->
+                                            onExpandFullscreen = { posMs: Long ->
                                                 fullscreenVideoStartMs = posMs
                                                 fullscreenVideoMsg = chatVideoUrl to msg
                                             }

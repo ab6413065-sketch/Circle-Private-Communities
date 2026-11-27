@@ -89,6 +89,14 @@ fun extractPlayableVideoUrl(explicitVideoUrl: String?, fallbackText: String? = n
     return VIDEO_URL_REGEX.find(text)?.value?.trimEnd('.', ',', ')', ']')
 }
 
+fun isValidVideoWebUrl(rawUrl: String): Boolean {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isBlank()) return false
+    val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return false
+    val scheme = uri.scheme?.lowercase().orEmpty()
+    return (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
+}
+
 suspend fun validateVideoUriSource(
     context: android.content.Context,
     rawUrl: String
@@ -164,7 +172,7 @@ fun CircleInlineVideoPlayer(
     defaultAspectRatio: Float = 16f / 9f,
     cornerRadius: Dp = 16.dp,
     autoPlay: Boolean = false,
-    onExpandFullscreen: (() -> Unit)? = null,
+    onExpandFullscreen: ((Long) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -380,7 +388,7 @@ fun CircleInlineVideoPlayer(
                             if (cleanUrl != null) {
                                 isActivated = true
                             } else {
-                                onExpandFullscreen?.invoke()
+                                onExpandFullscreen?.invoke(0L)
                             }
                         }
                         .testTag("inline_video_play_button"),
@@ -568,11 +576,14 @@ fun CircleInlineVideoPlayer(
                     ) {
                         IconButton(
                             onClick = {
+                                val currentPosMs = runCatching {
+                                    videoViewRef?.currentPosition?.toLong() ?: 0L
+                                }.getOrDefault(0L).coerceAtLeast(0L)
                                 runCatching {
                                     mediaControllerRef?.hide()
                                     videoViewRef?.pause()
                                 }
-                                onExpandFullscreen()
+                                onExpandFullscreen(currentPosMs)
                             },
                             modifier = Modifier
                                 .size(36.dp)
@@ -601,6 +612,7 @@ fun CircleFullscreenVideoDialog(
     videoUrl: String?,
     thumbnailBase64: String?,
     caption: String,
+    initialPositionMs: Long = 0L,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -721,6 +733,13 @@ fun CircleFullscreenVideoDialog(
                                             false
                                         }
                                         isLoading = false
+                                        if (initialPositionMs > 0L) {
+                                            runCatching {
+                                                videoView.seekTo(
+                                                    initialPositionMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                                                )
+                                            }
+                                        }
                                         runCatching { videoView.start() }
                                     }
 

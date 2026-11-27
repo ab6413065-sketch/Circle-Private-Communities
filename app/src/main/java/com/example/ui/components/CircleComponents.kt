@@ -676,7 +676,7 @@ fun NativeVideoPlayerDialog(
     videoUrl: String?,
     thumbnailBase64: String?,
     caption: String,
-    initialPositionMs: Int = 0,
+    initialPositionMs: Long = 0L,
     onDismiss: () -> Unit
 ) {
     CircleFullscreenVideoDialog(

@@ -1186,6 +1186,7 @@ class CircleViewModel(
         communityId: String,
         text: String,
         mediaData: String? = null,
+        videoUrl: String? = null,
         messageType: String = "TEXT",
         replyTo: CommunityMessage? = null
     ) {
@@ -1195,6 +1196,7 @@ class CircleViewModel(
                 senderName = currentProfileOrFallback().displayName,
                 text = text,
                 mediaData = mediaData,
+                videoUrl = videoUrl,
                 messageType = messageType,
                 replyToId = replyTo?.id,
                 replyToSnippet = replyTo?.let { "${it.senderName}: ${it.text.take(60)}" }

@@ -352,7 +352,8 @@ data class CommunityMessage(
     val senderName: String = "",
     val text: String = "",
     val mediaData: String? = null,
-    val messageType: String = "TEXT", // TEXT, IMAGE, ANNOUNCEMENT
+    val videoUrl: String? = null,
+    val messageType: String = "TEXT", // TEXT, IMAGE, VIDEO, ANNOUNCEMENT
     val replyToId: String? = null,
     val replyToSnippet: String? = null,
     val reaction: String? = null,
