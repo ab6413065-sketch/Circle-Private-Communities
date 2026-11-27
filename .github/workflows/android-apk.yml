@@ -26,9 +26,9 @@ jobs:
 
       - name: Build APK
         run: |
-          echo "=== COPY THIS REAL SHA1 FOR FIREBASE ==="
-          keytool -list -v -keystore app/circle-release.keystore -alias circlekey -storepass circle123 -keypass circle123 | grep "SHA1:"
-          echo "========================================"
+          echo "=== COPY THIS REAL SHA1 AND SHA256 FOR FIREBASE ==="
+          keytool -list -v -keystore app/circle-release.keystore -alias circlekey -storepass circle123 -keypass circle123 | grep -E "SHA1:|SHA256:"
+          echo "==================================================="
           gradle wrapper --gradle-version 9.3.1
           chmod +x gradlew
           ./gradlew assembleDebug
@@ -38,3 +38,4 @@ jobs:
         with:
           name: app-debug
           path: "**/app/build/outputs/apk/debug/*.apk"
+          
