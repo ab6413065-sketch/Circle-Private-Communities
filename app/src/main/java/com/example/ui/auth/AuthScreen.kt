@@ -57,7 +57,6 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
-import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.example.ui.components.CircleLogoMark
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
@@ -136,19 +135,21 @@ fun onGoogleSignInClicked(
         return
     }
 
-    val googleIdOption = GetGoogleIdOption.Builder()
-        .setFilterByAuthorizedAccounts(false)
-        .setServerClientId(clientId)
-        .setAutoSelectEnabled(false)
-        .build()
-
-    val primaryRequest = GetCredentialRequest.Builder()
-        .addCredentialOption(googleIdOption)
-        .build()
-
     scope.launch {
         val activityContext = context as? Activity ?: context
         try {
+            // Clear stale cached credential state before starting interactive sign-in
+            runCatching {
+                credentialManager.clearCredentialState(ClearCredentialStateRequest())
+            }
+
+            // Use explicit Sign-In with Google button flow to avoid [16] reauth loop
+            val signInWithGoogleOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId)
+                .build()
+            val primaryRequest = GetCredentialRequest.Builder()
+                .addCredentialOption(signInWithGoogleOption)
+                .build()
+
             val cred = credentialManager.getCredential(activityContext, primaryRequest).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
@@ -157,9 +158,18 @@ fun onGoogleSignInClicked(
             } else {
                 onAuthError("Unexpected credential type received.")
             }
-        } catch (e: NoCredentialException) {
+        } catch (e: GetCredentialCancellationException) {
+            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
+            onAuthCancelled()
+            onAuthError("Sign-in cancelled.")
+        } catch (e: Exception) {
+            // Secondary fallback using standard GetGoogleIdOption if interactive option fails
             try {
-                val fallbackOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+                val fallbackOption = GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(false)
+                    .setServerClientId(clientId)
+                    .setAutoSelectEnabled(false)
+                    .build()
                 val fallbackRequest = GetCredentialRequest.Builder()
                     .addCredentialOption(fallbackOption)
                     .build()
@@ -172,15 +182,9 @@ fun onGoogleSignInClicked(
                     onAuthError("Unexpected credential type received.")
                 }
             } catch (fallbackEx: Exception) {
-                Log.e("Auth", "Fallback Google Sign-In failed", fallbackEx)
-                onAuthError("Sign in failed: ${fallbackEx.localizedMessage ?: "No Google account found"}")
+                Log.e("Auth", "Google Sign-In failed", fallbackEx)
+                onAuthError("Sign in failed (${fallbackEx.javaClass.simpleName}): ${fallbackEx.localizedMessage ?: "Please try again."}")
             }
-        } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthError("Cancelled/Error: ${e.message ?: "Sign-in cancelled"}")
-        } catch (e: Exception) {
-            Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError("Error (${e.javaClass.simpleName}): ${e.localizedMessage ?: "Sign in failed."}")
         }
     }
 }
