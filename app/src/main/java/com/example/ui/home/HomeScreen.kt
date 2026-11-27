@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Refresh
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -62,7 +64,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -72,20 +73,21 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.core.MediaUtils
+import com.example.data.model.PublicProfile
 import com.example.data.model.StoryItem
 import com.example.data.model.UiState
 import com.example.data.model.UnifiedFeedItem
 import com.example.ui.components.CircleEmptyState
 import com.example.ui.components.CircleInlineVideoPlayer
 import com.example.ui.components.CircleLogoMark
+import com.example.ui.components.CircleMediaImage
 import com.example.ui.components.GlassCard
 import com.example.ui.components.RolePill
 import com.example.ui.components.UnifiedCommentsBottomSheet
 import com.example.ui.components.UnifiedPostCard
 import com.example.ui.components.UserAvatar
+import com.example.ui.components.UserProfilePreviewDialog
 import com.example.ui.components.formatTimestampShort
-import com.example.ui.components.rememberBase64Bitmap
 import com.example.ui.theme.ChampagneGoldBright
 import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.MidnightIndigo
@@ -251,22 +253,71 @@ fun HomeScreen(
     if (showSearchSheet) {
         val publicCommunitiesState by viewModel.publicCommunitiesState.collectAsStateWithLifecycle()
         val outgoingReqState by viewModel.outgoingFriendRequestsState.collectAsStateWithLifecycle()
-        val profilesState by viewModel.discoverableProfilesState.collectAsStateWithLifecycle()
+        val friendSearchState by viewModel.friendSearchResults.collectAsStateWithLifecycle()
         val publicCommunities = (publicCommunitiesState as? UiState.Success)?.data ?: emptyList()
         val outgoingReqToUids = remember(outgoingReqState) {
             ((outgoingReqState as? UiState.Success)?.data ?: emptyList()).map { it.toUid }.toSet()
         }
-        val discoverProfiles = (profilesState as? UiState.Success)?.data ?: emptyList()
         var searchQuery by remember { mutableStateOf("") }
         var searchTab by remember { mutableIntStateOf(0) } // 0 People, 1 Communities, 2 Posts & Videos
-        ModalBottomSheet(onDismissRequest = { showSearchSheet = false }) {
+        var previewPerson by remember { mutableStateOf<PublicProfile?>(null) }
+        var reportPerson by remember { mutableStateOf<PublicProfile?>(null) }
+
+        if (reportPerson != null) {
+            val target = reportPerson!!
+            com.example.ui.components.ReportContentDialog(
+                targetLabel = "User ${target.displayName}",
+                onDismiss = { reportPerson = null },
+                onSubmit = { reason ->
+                    reportPerson = null
+                    viewModel.submitReport("USER", target.userId, null, "${target.displayName} (@${target.username})", reason)
+                }
+            )
+        }
+
+        if (previewPerson != null) {
+            val person = previewPerson!!
+            val isFriend = friendUidSet.contains(person.userId)
+            val isFollowing = followingUidSet.contains(person.userId)
+            val reqPending = outgoingReqToUids.contains(person.userId)
+            UserProfilePreviewDialog(
+                profile = person,
+                isFriend = isFriend,
+                isFollowing = isFollowing,
+                isRequestPending = reqPending,
+                onSendFriendRequest = { viewModel.sendFriendRequest(person) },
+                onToggleFollow = {
+                    if (isFollowing) viewModel.unfollowUser(person.userId)
+                    else viewModel.followUser(person)
+                },
+                onMessage = {
+                    previewPerson = null
+                    showSearchSheet = false
+                    viewModel.clearFriendSearch()
+                    viewModel.openPrivateChatWith(person.userId, person.displayName, onOpenPrivateChat)
+                },
+                onDismiss = { previewPerson = null },
+                onReport = {
+                    previewPerson = null
+                    reportPerson = person
+                }
+            )
+        }
+
+        ModalBottomSheet(onDismissRequest = {
+            showSearchSheet = false
+            viewModel.clearFriendSearch()
+        }) {
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
                 Text("Explore & Search CIRCLE", style = MaterialTheme.typography.headlineMedium)
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search people, communities, posts, #tags...") },
+                    onValueChange = {
+                        searchQuery = it
+                        viewModel.searchFriends(it)
+                    },
+                    placeholder = { Text("Type name or @username, community, or #tag...") },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
@@ -287,42 +338,92 @@ fun HomeScreen(
                 ) {
                     when (searchTab) {
                         0 -> {
-                            val matchingPeople = discoverProfiles.filter {
-                                q.isBlank() || it.displayName.lowercase().contains(q) || it.username.lowercase().contains(q)
-                            }
-                            if (matchingPeople.isEmpty()) {
-                                item { Text("No matching people found.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                            } else {
-                                items(matchingPeople, key = { it.userId }) { person ->
-                                    val isFriend = friendUidSet.contains(person.userId)
-                                    val isFollowing = followingUidSet.contains(person.userId)
-                                    val reqPending = outgoingReqToUids.contains(person.userId)
+                            // STRICT SEARCH PRIVACY: Zero pre-populated user lists or suggestions when search box is empty
+                            if (q.removePrefix("@").trim().isEmpty()) {
+                                item {
                                     GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
                                         Row(
-                                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                                         ) {
-                                            UserAvatar(person.displayName, person.avatarData, size = 44.dp, online = person.online, profileFrame = person.profileFrame)
-                                            Spacer(Modifier.width(10.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(person.displayName, style = MaterialTheme.typography.titleSmall)
-                                                Text("@${person.username}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                                            Column {
+                                                Text("Private Friend Search", style = MaterialTheme.typography.titleSmall)
+                                                Text(
+                                                    "Type a person's name or @username above to find their profile and send a friend request. No user accounts are listed until you search.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
                                             }
-                                            if (!isFriend && !reqPending) {
-                                                IconButton(onClick = { viewModel.sendFriendRequest(person) }) {
-                                                    Icon(Icons.Default.PersonAdd, contentDescription = "Add Friend", tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
+                                }
+                            } else {
+                                when (val s = friendSearchState) {
+                                    is UiState.Loading -> {
+                                        item {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                                horizontalArrangement = Arrangement.Center,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                                Spacer(Modifier.width(10.dp))
+                                                Text("Searching CIRCLE accounts...", style = MaterialTheme.typography.bodySmall)
+                                            }
+                                        }
+                                    }
+                                    is UiState.Error -> {
+                                        item { Text(s.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                                    }
+                                    is UiState.Success -> {
+                                        if (s.data.isEmpty()) {
+                                            item {
+                                                Text(
+                                                    "No accounts matched \"$searchQuery\". Check the spelling or @username.",
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    style = MaterialTheme.typography.bodySmall
+                                                )
+                                            }
+                                        } else {
+                                            items(s.data, key = { it.userId }) { person ->
+                                                val isFriend = friendUidSet.contains(person.userId)
+                                                val isFollowing = followingUidSet.contains(person.userId)
+                                                val reqPending = outgoingReqToUids.contains(person.userId)
+                                                GlassCard(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable { previewPerson = person },
+                                                    cornerRadius = 16.dp
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        UserAvatar(person.displayName, person.avatarData, size = 44.dp, online = person.online, profileFrame = person.profileFrame)
+                                                        Spacer(Modifier.width(10.dp))
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(person.displayName, style = MaterialTheme.typography.titleSmall)
+                                                            Text("@${person.username}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                        }
+                                                        if (!isFriend && !reqPending) {
+                                                            IconButton(onClick = { viewModel.sendFriendRequest(person) }) {
+                                                                Icon(Icons.Default.PersonAdd, contentDescription = "Send Friend Request", tint = MaterialTheme.colorScheme.primary)
+                                                            }
+                                                        } else if (reqPending) {
+                                                            RolePill("PENDING")
+                                                        } else {
+                                                            RolePill("FRIENDS")
+                                                        }
+                                                        Spacer(Modifier.width(4.dp))
+                                                        OutlinedButton(
+                                                            onClick = { previewPerson = person },
+                                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                                        ) { Text("Profile", style = MaterialTheme.typography.labelSmall) }
+                                                    }
                                                 }
-                                            } else if (reqPending) {
-                                                RolePill("PENDING")
                                             }
-                                            Spacer(Modifier.width(4.dp))
-                                            OutlinedButton(
-                                                onClick = {
-                                                    if (isFollowing) viewModel.unfollowUser(person.userId)
-                                                    else viewModel.followUser(person)
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                            ) { Text(if (isFollowing) "Following" else "Follow", style = MaterialTheme.typography.labelSmall) }
                                         }
                                     }
                                 }
@@ -674,7 +775,7 @@ private fun StoryViewerDialog(
     onDelete: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val bmp = rememberBase64Bitmap(story.mediaData)
+    val hasImageMedia = !story.mediaData.isNullOrBlank()
     LaunchedEffect(story.id) { onViewed() }
 
     Dialog(
@@ -700,9 +801,9 @@ private fun StoryViewerDialog(
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
-                } else if (bmp != null) {
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
+                } else if (hasImageMedia) {
+                    CircleMediaImage(
+                        source = story.mediaData,
                         contentDescription = "Story image",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -765,7 +866,7 @@ private fun StoryViewerDialog(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (story.caption.isNotBlank() && (bmp != null || !story.videoUrl.isNullOrBlank())) {
+                    if (story.caption.isNotBlank() && (hasImageMedia || !story.videoUrl.isNullOrBlank())) {
                         Text(story.caption, color = Color.White, style = MaterialTheme.typography.bodyMedium)
                     }
                     Row(

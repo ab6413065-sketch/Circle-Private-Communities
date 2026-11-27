@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import com.example.core.CloudStorageUploader
 import com.example.core.OperationType
 import com.example.core.handleFirestoreError
 import com.example.data.model.AppSettings
@@ -226,6 +227,38 @@ class UserAndSocialRepository(private val db: FirebaseFirestore) {
         awaitClose { reg.remove() }
     }
 
+    /**
+     * Strict privacy-first search: returns ZERO results when query is blank.
+     * Queries publicProfiles only after the user types a name or @username.
+     */
+    suspend fun searchPublicProfiles(query: String, excludeUid: String): Result<List<PublicProfile>> = runCatching {
+        val raw = query.trim()
+        val normalized = raw.removePrefix("@").trim().lowercase()
+        if (normalized.isEmpty()) return@runCatching emptyList()
+
+        val snap = db.collection("publicProfiles")
+            .whereEqualTo("accountPrivate", false)
+            .limit(120)
+            .get()
+            .await()
+
+        snap.documents.mapNotNull {
+            it.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }.filter { p ->
+            p.userId != excludeUid && (
+                p.displayName.lowercase().contains(normalized) ||
+                    p.username.lowercase().contains(normalized)
+                )
+        }.sortedWith(
+            compareByDescending<PublicProfile> { it.username.lowercase() == normalized || it.displayName.lowercase() == normalized }
+                .thenByDescending { it.username.lowercase().startsWith(normalized) || it.displayName.lowercase().startsWith(normalized) }
+                .thenBy { it.displayName.lowercase() }
+        ).take(30)
+    }.recoverCatching { e ->
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        throw handleFirestoreError(e as Exception, OperationType.LIST, "publicProfiles/search")
+    }
+
     fun observeMyReports(uid: String): Flow<List<SafetyReport>> = callbackFlow {
         val reg = db.collection("reports")
             .whereEqualTo("reporterId", uid)
@@ -373,17 +406,29 @@ class UserAndSocialRepository(private val db: FirebaseFirestore) {
         text: String,
         mediaData: String? = null,
         videoUrl: String? = null,
+        fileUrl: String? = null,
+        fileName: String? = null,
+        fileSizeKb: Long = 0L,
         messageType: String = "TEXT",
         replyToId: String? = null,
         replyToSnippet: String? = null
     ): Result<Unit> = runCatching {
         val uid = requireUid()
         val clean = text.trim()
+        val safeVideoUrl = CloudStorageUploader.sanitizeCloudUrlOrNull(videoUrl)
+        val safeFileUrl = CloudStorageUploader.sanitizeCloudUrlOrNull(fileUrl)
+        if (messageType == "VIDEO" && safeVideoUrl == null) {
+            throw IllegalArgumentException("Video must be uploaded to cloud storage before sending.")
+        }
+        if (messageType == "FILE" && safeFileUrl == null) {
+            throw IllegalArgumentException("File must be uploaded to cloud storage before sending.")
+        }
         val msgRef = db.collection("privateChats").document(chat.id).collection("messages").document()
         val chatRef = db.collection("privateChats").document(chat.id)
         val preview = when {
             messageType == "IMAGE" && clean.isBlank() -> "Shared a photo"
             messageType == "VIDEO" && clean.isBlank() -> "Shared a video"
+            messageType == "FILE" && clean.isBlank() -> "Shared file: ${fileName?.take(60) ?: "Attachment"}"
             messageType == "SHARED_POST" && clean.isBlank() -> "Shared a post"
             else -> clean.take(120)
         }
@@ -396,7 +441,10 @@ class UserAndSocialRepository(private val db: FirebaseFirestore) {
                 "senderName" to senderName,
                 "text" to clean,
                 "mediaData" to mediaData,
-                "videoUrl" to videoUrl,
+                "videoUrl" to safeVideoUrl,
+                "fileUrl" to safeFileUrl,
+                "fileName" to fileName?.take(120),
+                "fileSizeKb" to fileSizeKb.coerceAtLeast(0L),
                 "messageType" to messageType,
                 "replyToId" to replyToId,
                 "replyToSnippet" to replyToSnippet,

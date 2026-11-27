@@ -1,6 +1,8 @@
 package com.example.ui.components
 
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -11,6 +13,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,17 +28,26 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -45,12 +58,16 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -85,8 +102,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
 import com.example.R
+import com.example.core.CloudStorageUploader
 import com.example.core.MediaUtils
+import com.example.data.model.PublicProfile
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.ChampagneGoldBright
 import com.example.ui.theme.ClassicNavy
@@ -207,17 +227,241 @@ fun CircleLogoMark(size: Dp = 44.dp) {
 
 @Composable
 fun rememberBase64Bitmap(base64: String?): Bitmap? {
+    val isUrl = CloudStorageUploader.isCloudHttpUrl(base64)
     val state by produceState(
-        initialValue = MediaUtils.getCachedBase64Bitmap(base64),
+        initialValue = if (isUrl) null else MediaUtils.getCachedBase64Bitmap(base64),
         key1 = base64
     ) {
-        if (base64.isNullOrBlank()) {
+        if (base64.isNullOrBlank() || isUrl) {
             value = null
         } else if (value == null) {
             value = MediaUtils.decodeBase64BitmapAsync(base64)
         }
     }
     return state
+}
+
+/**
+ * Unified image renderer that seamlessly loads both Firebase Storage HTTPS URLs (via Coil)
+ * and legacy Base64 images.
+ */
+@Composable
+fun CircleMediaImage(
+    source: String?,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop
+) {
+    val clean = source?.trim().orEmpty()
+    if (clean.isBlank()) return
+    if (CloudStorageUploader.isCloudHttpUrl(clean)) {
+        AsyncImage(
+            model = clean,
+            contentDescription = contentDescription,
+            contentScale = contentScale,
+            modifier = modifier
+        )
+    } else {
+        val bmp = rememberBase64Bitmap(clean)
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = contentDescription,
+                contentScale = contentScale,
+                modifier = modifier
+            )
+        }
+    }
+}
+
+@Composable
+fun FileAttachmentCard(
+    fileUrl: String,
+    fileName: String?,
+    fileSizeKb: Long,
+    modifier: Modifier = Modifier,
+    onError: (String) -> Unit = {}
+) {
+    val context = LocalContext.current
+    val label = fileName?.takeIf { it.isNotBlank() } ?: "Cloud Attachment"
+    val sizeText = when {
+        fileSizeKb >= 1024L -> String.format(Locale.getDefault(), "%.1f MB", fileSizeKb / 1024.0)
+        fileSizeKb > 0L -> "$fileSizeKb KB"
+        else -> "Cloud File"
+    }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable {
+                runCatching {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(fileUrl)).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(intent)
+                }.onFailure {
+                    onError("Unable to open file link.")
+                }
+            }
+            .testTag("file_attachment_card")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.size(38.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.AttachFile,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "$sizeText · Tap to view / download",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                contentDescription = "Open file",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun UserProfilePreviewDialog(
+    profile: PublicProfile,
+    isFriend: Boolean,
+    isFollowing: Boolean,
+    isRequestPending: Boolean,
+    onSendFriendRequest: () -> Unit,
+    onToggleFollow: () -> Unit,
+    onMessage: () -> Unit,
+    onDismiss: () -> Unit,
+    onReport: (() -> Unit)? = null
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                UserAvatar(
+                    displayName = profile.displayName,
+                    avatarData = profile.avatarData,
+                    size = 52.dp,
+                    online = profile.online,
+                    profileFrame = profile.profileFrame
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(profile.displayName, style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        text = "@${profile.username}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RolePill(profile.profileBadge)
+                    if (isFriend) RolePill("FRIENDS")
+                }
+                if (profile.bio.isNotBlank()) {
+                    Text(profile.bio, style = MaterialTheme.typography.bodyMedium)
+                } else {
+                    Text(
+                        "CIRCLE community member.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text(
+                        "${profile.friendsCount} Friends",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        "${profile.followersCount} Followers",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
+                if (!isFriend) {
+                    Button(
+                        onClick = onSendFriendRequest,
+                        enabled = !isRequestPending,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_preview_friend_request_btn")
+                    ) {
+                        Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isRequestPending) "Friend Request Pending" else "Send Friend Request")
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onToggleFollow,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (isFollowing) "Following" else "Follow")
+                    }
+                    OutlinedButton(
+                        onClick = onMessage,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Message")
+                    }
+                }
+                if (onReport != null) {
+                    TextButton(
+                        onClick = onReport,
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_preview_report_btn")
+                    ) {
+                        Icon(Icons.Default.Flag, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Report User")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
 }
 
 @Composable
@@ -228,6 +472,7 @@ fun UserAvatar(
     online: Boolean = false,
     profileFrame: String = "NONE"
 ) {
+    val isHttpAvatar = CloudStorageUploader.isCloudHttpUrl(avatarData)
     val bmp = rememberBase64Bitmap(avatarData)
     val initials = remember(displayName) {
         displayName.trim().split(" ").filter { it.isNotBlank() }.take(2)
@@ -254,7 +499,17 @@ fun UserAvatar(
                 } else Modifier
             )
     ) {
-        if (bmp != null) {
+        if (isHttpAvatar) {
+            AsyncImage(
+                model = avatarData,
+                contentDescription = "$displayName avatar",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+            )
+        } else if (bmp != null) {
             Image(
                 bitmap = bmp.asImageBitmap(),
                 contentDescription = "$displayName avatar",
@@ -423,8 +678,8 @@ fun RolePill(label: String) {
         "PUBLIC", "ACTIVE", "RESOLVED" -> Color(0xFF1A4331) to Color(0xFF7BE8B4)
         "PRIVATE" -> Color(0xFF282040) to Color(0xFFCBB6FF)
         "FRIENDS" -> Color(0xFF1D334D) to Color(0xFF9AC9FF)
-        "SUSPENDED", "PENDING" -> Color(0xFF473712) to Color(0xFFFFDE8A)
-        "BANNED" -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+        "SUSPENDED", "PENDING", "ADMIN_ONLY" -> Color(0xFF473712) to Color(0xFFFFDE8A)
+        "BANNED", "MUTED" -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
         else -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
     }
     Surface(color = bg, shape = RoundedCornerShape(8.dp)) {
@@ -444,8 +699,16 @@ fun CommunityCoverBanner(
     coverData: String?,
     modifier: Modifier = Modifier
 ) {
+    val isHttp = CloudStorageUploader.isCloudHttpUrl(coverData)
     val bmp = rememberBase64Bitmap(coverData)
-    if (bmp != null) {
+    if (isHttp) {
+        AsyncImage(
+            model = coverData,
+            contentDescription = "Community cover",
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+        )
+    } else if (bmp != null) {
         Image(
             bitmap = bmp.asImageBitmap(),
             contentDescription = "Community cover",
@@ -475,8 +738,16 @@ fun ProfileThemeBanner(
     coverData: String?,
     modifier: Modifier = Modifier
 ) {
+    val isHttp = CloudStorageUploader.isCloudHttpUrl(coverData)
     val bmp = rememberBase64Bitmap(coverData)
-    if (bmp != null) {
+    if (isHttp) {
+        AsyncImage(
+            model = coverData,
+            contentDescription = "Profile cover",
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+        )
+    } else if (bmp != null) {
         Image(
             bitmap = bmp.asImageBitmap(),
             contentDescription = "Profile cover",
@@ -570,43 +841,312 @@ fun CircleEmptyState(
     }
 }
 
+private val ReportReasonPresets = listOf(
+    "Spam",
+    "Harassment",
+    "Fake Account",
+    "Inappropriate Media",
+    "Scam / Phishing",
+    "Other"
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ReportContentDialog(
     targetLabel: String,
     onDismiss: () -> Unit,
     onSubmit: (String) -> Unit
 ) {
-    var reason by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf(ReportReasonPresets.first()) }
+    var extraDetails by remember { mutableStateOf("") }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Report $targetLabel") },
+        icon = {
+            Icon(
+                imageVector = Icons.Default.Flag,
+                contentDescription = "Report",
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(28.dp)
+            )
+        },
+        title = {
+            Text(
+                text = "Report $targetLabel",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    "Submitted reports are routed to the CIRCLE safety moderation queue for review.",
+                    "Choose a reason below. Reports are sent directly to the CIRCLE Super Admin safety queue.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ReportReasonPresets.forEach { preset ->
+                        FilterChip(
+                            selected = selectedCategory == preset,
+                            onClick = { selectedCategory = preset },
+                            label = { Text(preset, style = MaterialTheme.typography.labelMedium) },
+                            modifier = Modifier.testTag("report_reason_${preset.lowercase().replace(" ", "_")}")
+                        )
+                    }
+                }
                 OutlinedTextField(
-                    value = reason,
-                    onValueChange = { reason = it.take(400) },
-                    label = { Text("Reason for report") },
-                    placeholder = { Text("Describe the policy violation...") },
-                    minLines = 3,
-                    modifier = Modifier.fillMaxWidth()
+                    value = extraDetails,
+                    onValueChange = { extraDetails = it.take(320) },
+                    label = { Text("Additional details (optional)") },
+                    placeholder = { Text("Add context to help moderators review faster...") },
+                    minLines = 2,
+                    maxLines = 4,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("report_details_input")
                 )
             }
         },
         confirmButton = {
             Button(
-                onClick = { onSubmit(reason.trim()) },
-                enabled = reason.trim().length >= 3
-            ) { Text("Submit Report") }
+                onClick = {
+                    val details = extraDetails.trim()
+                    val combined = if (details.isNotBlank()) "[$selectedCategory] $details" else selectedCategory
+                    onSubmit(combined)
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier.testTag("report_submit_button")
+            ) {
+                Text("Submit Report")
+            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ChatAttachmentSheet(
+    onDismiss: () -> Unit,
+    onTakePhoto: () -> Unit,
+    onRecordVideo: () -> Unit,
+    onPickGalleryPhoto: () -> Unit,
+    onPickGalleryVideo: () -> Unit,
+    onPickDocument: () -> Unit,
+    onPasteVideoLink: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text(
+                text = "Share Attachment",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                AttachmentTile(
+                    icon = Icons.Default.CameraAlt,
+                    label = "Camera Photo",
+                    containerColor = Color(0xFF1976D2),
+                    testTagName = "attach_camera_photo",
+                    onClick = {
+                        onDismiss()
+                        onTakePhoto()
+                    }
+                )
+                AttachmentTile(
+                    icon = Icons.Default.Videocam,
+                    label = "Record Video",
+                    containerColor = Color(0xFFD81B60),
+                    testTagName = "attach_camera_video",
+                    onClick = {
+                        onDismiss()
+                        onRecordVideo()
+                    }
+                )
+                AttachmentTile(
+                    icon = Icons.Default.PhotoLibrary,
+                    label = "Gallery Photo",
+                    containerColor = Color(0xFF7B1FA2),
+                    testTagName = "attach_gallery_photo",
+                    onClick = {
+                        onDismiss()
+                        onPickGalleryPhoto()
+                    }
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                AttachmentTile(
+                    icon = Icons.Default.PlayCircle,
+                    label = "Gallery Video",
+                    containerColor = Color(0xFFF57C00),
+                    testTagName = "attach_gallery_video",
+                    onClick = {
+                        onDismiss()
+                        onPickGalleryVideo()
+                    }
+                )
+                AttachmentTile(
+                    icon = Icons.Default.Description,
+                    label = "Document / File",
+                    containerColor = Color(0xFF00796B),
+                    testTagName = "attach_document_file",
+                    onClick = {
+                        onDismiss()
+                        onPickDocument()
+                    }
+                )
+                AttachmentTile(
+                    icon = Icons.Default.Link,
+                    label = "Video URL",
+                    containerColor = Color(0xFF455A64),
+                    testTagName = "attach_video_url",
+                    onClick = {
+                        onDismiss()
+                        onPasteVideoLink()
+                    }
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun AttachmentTile(
+    icon: ImageVector,
+    label: String,
+    containerColor: Color,
+    testTagName: String,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(96.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp)
+            .testTag(testTagName),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = containerColor,
+            modifier = Modifier.size(54.dp),
+            shadowElevation = 3.dp
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = Color.White,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+fun FullScreenCloudMediaDialog(
+    mediaSource: String,
+    caption: String,
+    sizeInfo: String,
+    onDismiss: () -> Unit,
+    onDownloadSuccess: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isHttp = CloudStorageUploader.isCloudHttpUrl(mediaSource)
+    val legacyBitmap = rememberBase64Bitmap(mediaSource)
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                CircleMediaImage(
+                    source = mediaSource,
+                    contentDescription = "Full screen media",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().padding(vertical = 70.dp)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close viewer", tint = Color.White)
+                    }
+                    IconButton(onClick = {
+                        if (isHttp) {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(mediaSource)).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                )
+                            }.onFailure { onDownloadSuccess("Unable to open cloud photo.") }
+                        } else if (legacyBitmap != null) {
+                            scope.launch {
+                                MediaUtils.saveBitmapToGallery(context, legacyBitmap, "CIRCLE_MEDIA")
+                                    .onSuccess { onDownloadSuccess("Saved $it to Pictures/Circle") }
+                                    .onFailure { onDownloadSuccess("Save failed: ${it.localizedMessage}") }
+                            }
+                        }
+                    }) {
+                        Icon(Icons.Default.Download, contentDescription = "Download photo", tint = Color.White)
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomStart)
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .padding(16.dp)
+                ) {
+                    if (caption.isNotBlank()) {
+                        Text(caption, style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    Text(sizeInfo, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.75f))
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -699,4 +1239,16 @@ fun formatTimestampShort(ts: Timestamp?): String {
     if (ts == null) return "Just now"
     val fmt = SimpleDateFormat("MMM d · h:mm a", Locale.getDefault())
     return fmt.format(ts.toDate())
+}
+
+fun formatChatListTime(ts: Timestamp?): String {
+    if (ts == null) return ""
+    val nowMs = System.currentTimeMillis()
+    val date = ts.toDate()
+    val diffHours = (nowMs - date.time) / (1000L * 60L * 60L)
+    return when {
+        diffHours < 20L -> SimpleDateFormat("h:mm a", Locale.getDefault()).format(date)
+        diffHours < 44L -> "Yesterday"
+        else -> SimpleDateFormat("MMM d", Locale.getDefault()).format(date)
+    }
 }

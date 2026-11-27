@@ -11,6 +11,7 @@ import com.example.R
 import com.example.core.AppUpdateManager
 import com.example.core.AppUpdateState
 import com.example.core.CircleNotificationManager
+import com.example.core.CloudStorageUploader
 import com.example.core.MediaUtils
 import com.example.data.model.AiAspectRatio
 import com.example.data.model.AiImageModel
@@ -56,6 +57,8 @@ import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -132,6 +135,15 @@ class CircleViewModel(
 
     private val _updatePromptDismissed = MutableStateFlow(false)
     val updatePromptDismissed: StateFlow<Boolean> = _updatePromptDismissed.asStateFlow()
+
+    // Strict Privacy-First Friend Search (ZERO initial suggestions when blank)
+    private val _friendSearchQuery = MutableStateFlow("")
+    val friendSearchQuery: StateFlow<String> = _friendSearchQuery.asStateFlow()
+
+    private val _friendSearchResults = MutableStateFlow<UiState<List<PublicProfile>>>(UiState.Success(emptyList()))
+    val friendSearchResults: StateFlow<UiState<List<PublicProfile>>> = _friendSearchResults.asStateFlow()
+
+    private var friendSearchJob: Job? = null
 
     // Core User & Settings Streams
     val userProfileState: StateFlow<UiState<UserProfile?>> =
@@ -364,7 +376,14 @@ class CircleViewModel(
                 }
             }
         }
-        // Non-blocking background version check against Firestore appConfig/global
+        // Automatic startup + real-time version check against Firestore appConfig/global
+        viewModelScope.launch {
+            userRepo.fetchAppSettingsOnce().onSuccess { settings ->
+                AppUpdateManager.evaluateSettings(settings)?.let { updateInfo ->
+                    _appUpdateState.value = AppUpdateState.UpdateAvailable(updateInfo)
+                }
+            }
+        }
         viewModelScope.launch {
             appSettingsState.collect { settings ->
                 val updateInfo = AppUpdateManager.evaluateSettings(settings)
@@ -515,6 +534,31 @@ class CircleViewModel(
         (userProfileState.value as? UiState.Success)?.data
             ?: UserProfile(id = currentUserId, userId = currentUserId, username = "member", displayName = "Circle Member")
 
+    fun searchFriends(query: String) {
+        _friendSearchQuery.value = query
+        friendSearchJob?.cancel()
+        val trimmed = query.trim().removePrefix("@").trim()
+        if (trimmed.isEmpty()) {
+            _friendSearchResults.value = UiState.Success(emptyList())
+            return
+        }
+        friendSearchJob = viewModelScope.launch {
+            _friendSearchResults.value = UiState.Loading
+            delay(220L)
+            userRepo.searchPublicProfiles(query, currentUserId)
+                .onSuccess { list -> _friendSearchResults.value = UiState.Success(list) }
+                .onFailure { err ->
+                    _friendSearchResults.value = UiState.Error(err.localizedMessage ?: "Search failed.")
+                }
+        }
+    }
+
+    fun clearFriendSearch() {
+        friendSearchJob?.cancel()
+        _friendSearchQuery.value = ""
+        _friendSearchResults.value = UiState.Success(emptyList())
+    }
+
     // -------------------------------------------------------------------------
     // SOCIAL POSTS, VIDEOS, POLLS & STORIES ACTIONS
     // -------------------------------------------------------------------------
@@ -526,6 +570,7 @@ class CircleViewModel(
         mediaData: String? = null,
         videoUrl: String? = null,
         videoDurationSec: Long = 0L,
+        fileUrl: String? = null,
         mediaFileName: String? = null,
         mediaSizeKb: Long = 0L,
         tags: List<String> = emptyList(),
@@ -546,6 +591,7 @@ class CircleViewModel(
                 mediaData = mediaData,
                 videoUrl = videoUrl,
                 videoDurationSec = videoDurationSec,
+                fileUrl = fileUrl,
                 mediaFileName = mediaFileName,
                 mediaSizeKb = mediaSizeKb,
                 tags = tags,
@@ -559,6 +605,7 @@ class CircleViewModel(
                 showMessage(
                     when (postType) {
                         "SHORT_VIDEO", "VIDEO" -> "Video published to CIRCLE!"
+                        "FILE" -> "File shared to CIRCLE!"
                         "POLL" -> "Poll published!"
                         "SHARED" -> "Shared to your feed!"
                         else -> "Post published!"
@@ -870,6 +917,8 @@ class CircleViewModel(
         expiresInDays: Int?,
         visibility: String = "PRIVATE",
         joinApprovalRequired: Boolean = false,
+        adminOnlyMode: Boolean = false,
+        allowMembersToAddMembers: Boolean = (visibility == "PUBLIC"),
         onCreated: (String, CommunitySecret) -> Unit
     ) {
         val settings = appSettingsState.value
@@ -894,7 +943,9 @@ class CircleViewModel(
                 maxUses = maxUses,
                 expiresInDays = expiresInDays,
                 visibility = visibility,
-                joinApprovalRequired = joinApprovalRequired
+                joinApprovalRequired = joinApprovalRequired,
+                adminOnlyMode = adminOnlyMode,
+                allowMembersToAddMembers = allowMembersToAddMembers
             ).onSuccess { (commId, secret) ->
                 showMessage(
                     if (visibility == "PUBLIC") "Public community created!"
@@ -966,14 +1017,87 @@ class CircleViewModel(
         coverPreset: String,
         coverData: String? = null,
         visibility: String = "PRIVATE",
-        joinApprovalRequired: Boolean = false
+        joinApprovalRequired: Boolean = false,
+        adminOnlyMode: Boolean? = null,
+        allowMembersToAddMembers: Boolean? = null
     ) {
         viewModelScope.launch {
             communityRepo.updateCommunityInfo(
-                communityId, name, description, category, rulesText, coverPreset, coverData, visibility, joinApprovalRequired
+                communityId, name, description, category, rulesText, coverPreset, coverData,
+                visibility, joinApprovalRequired, adminOnlyMode, allowMembersToAddMembers
             )
                 .onSuccess { showMessage("Community settings saved.") }
                 .onFailure { showMessage(it.localizedMessage ?: "Failed to update community.") }
+        }
+    }
+
+    fun updateCommunityPermissions(
+        communityId: String,
+        adminOnlyMode: Boolean,
+        allowMembersToAddMembers: Boolean
+    ) {
+        viewModelScope.launch {
+            communityRepo.updateCommunityPermissions(communityId, adminOnlyMode, allowMembersToAddMembers)
+                .onSuccess {
+                    showMessage(
+                        if (adminOnlyMode) "Admin-Only Mode enabled."
+                        else "Community permissions updated."
+                    )
+                }
+                .onFailure { showMessage(it.localizedMessage ?: "Failed to update permissions.") }
+        }
+    }
+
+    fun setMemberMuted(communityId: String, member: CommunityMember, muted: Boolean) {
+        viewModelScope.launch {
+            communityRepo.setMemberMuted(communityId, member.userId, muted)
+                .onSuccess {
+                    showMessage(
+                        if (muted) "${member.displayName} muted from posting & chatting."
+                        else "${member.displayName} unmuted."
+                    )
+                }
+                .onFailure { showMessage(it.localizedMessage ?: "Failed to update mute status.") }
+        }
+    }
+
+    fun addMemberToCommunity(community: Community, targetProfile: PublicProfile, onAdded: () -> Unit = {}) {
+        viewModelScope.launch {
+            communityRepo.addMemberToCommunity(community, targetProfile)
+                .onSuccess {
+                    val me = currentProfileOrFallback().displayName
+                    userRepo.sendNotification(
+                        recipientId = targetProfile.userId,
+                        senderName = me,
+                        type = "INVITE",
+                        title = "Added to ${community.name}",
+                        body = "$me added you to ${community.name}.",
+                        targetId = community.id
+                    )
+                    showMessage("${targetProfile.displayName} added to ${community.name}!")
+                    onAdded()
+                }
+                .onFailure { showMessage(it.localizedMessage ?: "Could not add member.") }
+        }
+    }
+
+    fun transferCommunityOwnership(community: Community, targetMember: CommunityMember, onTransferred: () -> Unit = {}) {
+        viewModelScope.launch {
+            communityRepo.transferCommunityOwnership(community, targetMember)
+                .onSuccess {
+                    val me = currentProfileOrFallback().displayName
+                    userRepo.sendNotification(
+                        recipientId = targetMember.userId,
+                        senderName = me,
+                        type = "INVITE",
+                        title = "You are now Owner of ${community.name}",
+                        body = "$me transferred full ownership of ${community.name} to you.",
+                        targetId = community.id
+                    )
+                    showMessage("Ownership transferred to ${targetMember.displayName}. You are now a Co-Admin.")
+                    onTransferred()
+                }
+                .onFailure { showMessage(it.localizedMessage ?: "Ownership transfer failed.") }
         }
     }
 
@@ -1049,6 +1173,7 @@ class CircleViewModel(
         mediaData: String? = null,
         videoUrl: String? = null,
         videoDurationSec: Long = 0L,
+        fileUrl: String? = null,
         mediaFileName: String? = null,
         mediaSizeKb: Long = 0L,
         mediaAspectRatio: String? = null,
@@ -1071,6 +1196,7 @@ class CircleViewModel(
                 mediaData = mediaData,
                 videoUrl = videoUrl,
                 videoDurationSec = videoDurationSec,
+                fileUrl = fileUrl,
                 mediaFileName = mediaFileName,
                 mediaSizeKb = mediaSizeKb,
                 mediaAspectRatio = mediaAspectRatio,
@@ -1187,6 +1313,9 @@ class CircleViewModel(
         text: String,
         mediaData: String? = null,
         videoUrl: String? = null,
+        fileUrl: String? = null,
+        fileName: String? = null,
+        fileSizeKb: Long = 0L,
         messageType: String = "TEXT",
         replyTo: CommunityMessage? = null
     ) {
@@ -1197,6 +1326,9 @@ class CircleViewModel(
                 text = text,
                 mediaData = mediaData,
                 videoUrl = videoUrl,
+                fileUrl = fileUrl,
+                fileName = fileName,
+                fileSizeKb = fileSizeKb,
                 messageType = messageType,
                 replyToId = replyTo?.id,
                 replyToSnippet = replyTo?.let { "${it.senderName}: ${it.text.take(60)}" }
@@ -1265,6 +1397,9 @@ class CircleViewModel(
         text: String,
         mediaData: String? = null,
         videoUrl: String? = null,
+        fileUrl: String? = null,
+        fileName: String? = null,
+        fileSizeKb: Long = 0L,
         messageType: String = "TEXT",
         replyTo: PrivateMessage? = null
     ) {
@@ -1275,6 +1410,9 @@ class CircleViewModel(
                 text = text,
                 mediaData = mediaData,
                 videoUrl = videoUrl,
+                fileUrl = fileUrl,
+                fileName = fileName,
+                fileSizeKb = fileSizeKb,
                 messageType = messageType,
                 replyToId = replyTo?.id,
                 replyToSnippet = replyTo?.let { "${it.senderName}: ${it.text.take(60)}" }
@@ -1475,9 +1613,13 @@ class CircleViewModel(
     ) {
         val current = _imageGenState.value as? ImageGenUiState.Success ?: return
         viewModelScope.launch {
-            val compressed = MediaUtils.compressBitmapToBase64(current.bitmap)
-            if (compressed == null) {
-                showMessage("Could not compress generated artwork for sharing.")
+            showMessage("Uploading artwork to CIRCLE Cloud...")
+            val uploaded = CloudStorageUploader.uploadBitmap(
+                bitmap = current.bitmap,
+                folderPath = "communities/$communityId/ai_art",
+                filePrefix = "circle_ai"
+            ).getOrElse { err ->
+                showMessage(err.localizedMessage ?: "Failed to upload artwork to cloud storage.")
                 return@launch
             }
             publishPost(
@@ -1485,9 +1627,9 @@ class CircleViewModel(
                 communityName = communityName,
                 caption = caption.ifBlank { current.prompt },
                 postType = "AI_ART",
-                mediaData = compressed.base64,
+                mediaData = uploaded.downloadUrl,
                 mediaFileName = "circle_ai_${current.aspectRatio.label.replace(":", "x")}_${current.imageSize.label}.jpg",
-                mediaSizeKb = compressed.sizeKb.toLong(),
+                mediaSizeKb = uploaded.sizeKb,
                 mediaAspectRatio = current.aspectRatio.label,
                 onPublished = onPublished
             )
@@ -1501,18 +1643,22 @@ class CircleViewModel(
     ) {
         val current = _imageGenState.value as? ImageGenUiState.Success ?: return
         viewModelScope.launch {
-            val compressed = MediaUtils.compressBitmapToBase64(current.bitmap)
-            if (compressed == null) {
-                showMessage("Could not compress generated artwork for sharing.")
+            showMessage("Uploading artwork to CIRCLE Cloud...")
+            val uploaded = CloudStorageUploader.uploadBitmap(
+                bitmap = current.bitmap,
+                folderPath = "social/$currentUserId/ai_art",
+                filePrefix = "circle_ai"
+            ).getOrElse { err ->
+                showMessage(err.localizedMessage ?: "Failed to upload artwork to cloud storage.")
                 return@launch
             }
             publishSocialPost(
                 caption = caption.ifBlank { current.prompt },
                 postType = "AI_ART",
                 audience = audience,
-                mediaData = compressed.base64,
+                mediaData = uploaded.downloadUrl,
                 mediaFileName = "circle_ai_${current.aspectRatio.label.replace(":", "x")}_${current.imageSize.label}.jpg",
-                mediaSizeKb = compressed.sizeKb.toLong(),
+                mediaSizeKb = uploaded.sizeKb,
                 onPublished = onPublished
             )
         }

@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import com.example.core.CloudStorageUploader
 import com.example.core.OperationType
 import com.example.core.handleFirestoreError
 import com.example.data.model.FollowRecord
@@ -114,6 +115,7 @@ class SocialGraphAndFeedRepository(private val db: FirebaseFirestore) {
         mediaData: String? = null,
         videoUrl: String? = null,
         videoDurationSec: Long = 0L,
+        fileUrl: String? = null,
         mediaFileName: String? = null,
         mediaSizeKb: Long = 0L,
         tags: List<String> = emptyList(),
@@ -125,6 +127,11 @@ class SocialGraphAndFeedRepository(private val db: FirebaseFirestore) {
         sharedFromAuthor: String? = null
     ): Result<String> = runCatching {
         val uid = requireUid()
+        val safeVideoUrl = CloudStorageUploader.sanitizeCloudUrlOrNull(videoUrl)
+        val safeFileUrl = CloudStorageUploader.sanitizeCloudUrlOrNull(fileUrl)
+        if ((postType == "VIDEO" || postType == "SHORT_VIDEO") && safeVideoUrl == null) {
+            throw IllegalArgumentException("Video must be uploaded to cloud storage (HTTPS URL) before publishing.")
+        }
         val postRef = db.collection("socialPosts").document()
         val pollExpiresAt = pollExpiresInHours?.takeIf { it > 0 }?.let { hrs ->
             Timestamp(Date(System.currentTimeMillis() + hrs * 3_600_000L))
@@ -144,8 +151,9 @@ class SocialGraphAndFeedRepository(private val db: FirebaseFirestore) {
                 "postType" to postType,
                 "audience" to audience,
                 "mediaData" to mediaData,
-                "videoUrl" to videoUrl?.trim()?.takeIf { it.isNotBlank() },
+                "videoUrl" to safeVideoUrl,
                 "videoDurationSec" to videoDurationSec,
+                "fileUrl" to safeFileUrl,
                 "mediaFileName" to mediaFileName,
                 "mediaSizeKb" to mediaSizeKb,
                 "tags" to cleanTags,
@@ -333,6 +341,10 @@ class SocialGraphAndFeedRepository(private val db: FirebaseFirestore) {
         audience: String
     ): Result<Unit> = runCatching {
         val uid = requireUid()
+        val safeVideoUrl = CloudStorageUploader.sanitizeCloudUrlOrNull(videoUrl)
+        if (mediaType == "VIDEO" && safeVideoUrl == null) {
+            throw IllegalArgumentException("Story video must be uploaded to cloud storage before sharing.")
+        }
         val expiresAt = Timestamp(Date(System.currentTimeMillis() + 86_400_000L))
         db.collection("stories").add(
             hashMapOf(
@@ -340,7 +352,7 @@ class SocialGraphAndFeedRepository(private val db: FirebaseFirestore) {
                 "authorName" to profile.displayName,
                 "authorAvatarData" to profile.avatarData,
                 "mediaData" to mediaData,
-                "videoUrl" to videoUrl?.trim()?.takeIf { it.isNotBlank() },
+                "videoUrl" to safeVideoUrl,
                 "mediaType" to mediaType,
                 "caption" to caption.trim().take(280),
                 "audience" to audience,

@@ -384,9 +384,25 @@ private fun AdminCommunitiesTab(communitiesState: UiState<List<Community>>, admi
                                         Text(comm.name, style = MaterialTheme.typography.titleMedium)
                                         Text("Owner: ${comm.ownerName} · ${comm.memberCount} members · ${comm.postCount} posts", style = MaterialTheme.typography.bodySmall)
                                     }
-                                    RolePill(comm.status)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        RolePill(comm.visibility)
+                                        if (comm.adminOnlyMode) RolePill("ADMIN_ONLY")
+                                        RolePill(comm.status)
+                                    }
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(onClick = {
+                                        adminVm.overrideCommunityPermissions(
+                                            communityId = comm.id,
+                                            adminOnlyMode = !comm.adminOnlyMode,
+                                            allowMembersToAddMembers = comm.allowMembersToAddMembers
+                                        )
+                                    }) {
+                                        Text(if (comm.adminOnlyMode) "Allow All Chat" else "Force Admin-Only")
+                                    }
                                     if (comm.status == "ACTIVE") OutlinedButton(onClick = { confirmAction = comm to "SUSPEND" }) { Text("Suspend") }
                                     else Button(onClick = { confirmAction = comm to "RESTORE" }) { Text("Restore") }
                                     OutlinedButton(onClick = { confirmAction = comm to "DELETE" }, colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) {

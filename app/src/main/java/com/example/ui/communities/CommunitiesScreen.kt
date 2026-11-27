@@ -1,6 +1,5 @@
 package com.example.ui.communities
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -23,12 +23,12 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -44,8 +44,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.UiState
@@ -55,6 +57,7 @@ import com.example.ui.components.CircleErrorCard
 import com.example.ui.components.CircleLoadingState
 import com.example.ui.components.CommunityCoverBanner
 import com.example.ui.components.RolePill
+import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.viewmodel.CircleViewModel
 
@@ -155,9 +158,9 @@ fun CommunitiesScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column {
-                        Text("My Communities", style = MaterialTheme.typography.headlineLarge)
+                        Text("Communities", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
                         Text(
-                            "Invite-only spaces secured for members",
+                            "Public hubs & invite-only private circles",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -190,14 +193,15 @@ fun CommunitiesScreen(
                     placeholder = { Text("Search your communities...") },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(24.dp),
                     modifier = Modifier.fillMaxWidth().testTag("communities_search_input")
                 )
             }
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
         when (val state = membershipsState) {
-            is UiState.Loading -> CircleLoadingState("Loading your private circles...")
+            is UiState.Loading -> CircleLoadingState("Loading your communities...")
             is UiState.Error -> Box(Modifier.padding(16.dp)) { CircleErrorCard(state.message) }
             is UiState.Success -> {
                 val filtered = state.data.filter {
@@ -209,7 +213,7 @@ fun CommunitiesScreen(
                     Box(Modifier.padding(16.dp)) {
                         CircleEmptyState(
                             title = "No Circles Joined Yet",
-                            subtitle = "Create a private community for your family, studio, or team—or enter an invitation link / passcode to join an existing one.",
+                            subtitle = "Create a community for your family, studio, or team—or enter an invitation link / passcode to join an existing one.",
                             actionLabel = "Join with Invite or Passcode",
                             onAction = { showJoinDialog = true }
                         )
@@ -217,13 +221,16 @@ fun CommunitiesScreen(
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                        contentPadding = PaddingValues(vertical = 4.dp)
                     ) {
                         items(filtered, key = { it.communityId }) { membership ->
-                            CommunityMembershipCard(
+                            CommunityTelegramRow(
                                 membership = membership,
                                 onClick = { onOpenCommunity(membership.communityId) }
+                            )
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 76.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                             )
                         }
                     }
@@ -234,62 +241,61 @@ fun CommunitiesScreen(
 }
 
 @Composable
-private fun CommunityMembershipCard(
+private fun CommunityTelegramRow(
     membership: UserMembership,
     onClick: () -> Unit
 ) {
-    Card(
+    val isPublic = membership.visibility == "PUBLIC"
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
             .testTag("community_card_${membership.communityId}"),
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Column {
-            Box(modifier = Modifier.fillMaxWidth().height(110.dp)) {
-                CommunityCoverBanner(
-                    coverPreset = membership.coverPreset,
-                    coverData = null,
-                    modifier = Modifier.fillMaxSize()
-                )
-                Surface(
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(12.dp), tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(4.dp))
-                        Text("Private", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically
+        Box(modifier = Modifier.size(48.dp)) {
+            CommunityCoverBanner(
+                coverPreset = membership.coverPreset,
+                coverData = null,
+                modifier = Modifier.fillMaxSize().clip(CircleShape)
+            )
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.size(18.dp).align(Alignment.BottomEnd)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(membership.communityName, style = MaterialTheme.typography.titleLarge)
-                    Spacer(Modifier.height(6.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        RolePill(membership.role)
-                        Text(
-                            membership.category,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (isPublic) Icons.Default.Public else Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = if (isPublic) EmeraldSuccess else MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(11.dp)
+                    )
                 }
-                Icon(Icons.Default.ChevronRight, contentDescription = "Open community", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    membership.communityName,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                RolePill(membership.role)
+            }
+            Text(
+                "${membership.category} · ${if (isPublic) "Public" else "Private"}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Icon(Icons.Default.ChevronRight, contentDescription = "Open community", tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

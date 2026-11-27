@@ -137,11 +137,12 @@ data class SocialPost(
     val authorUsername: String = "",
     val authorAvatarData: String? = null,
     val caption: String = "",
-    val postType: String = "TEXT", // TEXT, PHOTO, VIDEO, SHORT_VIDEO, POLL, SHARED, AI_ART
+    val postType: String = "TEXT", // TEXT, PHOTO, VIDEO, SHORT_VIDEO, FILE, POLL, SHARED, AI_ART
     val audience: String = "PUBLIC", // PUBLIC, FRIENDS, PRIVATE
     val mediaData: String? = null,
     val videoUrl: String? = null,
     val videoDurationSec: Long = 0L,
+    val fileUrl: String? = null,
     val mediaFileName: String? = null,
     val mediaSizeKb: Long = 0L,
     val tags: List<String> = emptyList(),
@@ -232,6 +233,8 @@ data class Community(
     val coverData: String? = null,
     val visibility: String = "PRIVATE", // PRIVATE, PUBLIC
     val joinApprovalRequired: Boolean = false,
+    val adminOnlyMode: Boolean = false, // false = All members can chat/post; true = Admins/Owner only
+    val allowMembersToAddMembers: Boolean = true, // Public communities allow members to add friends unless restricted by admin
     val status: String = "ACTIVE", // ACTIVE, SUSPENDED
     val memberCount: Long = 1L,
     val postCount: Long = 0L,
@@ -292,6 +295,7 @@ data class CommunityMember(
     val displayName: String = "",
     val avatarData: String? = null,
     val role: String = "MEMBER", // OWNER, ADMIN, CO_ADMIN, MODERATOR, MEMBER
+    val muted: Boolean = false, // Per-member chat/post restriction controlled by Owner/Co-Admin
     val joinedViaKeyHash: String? = null,
     val joinedAt: Timestamp? = null
 )
@@ -307,10 +311,11 @@ data class CommunityPost(
     val authorUsername: String = "",
     val authorAvatarData: String? = null,
     val caption: String = "",
-    val postType: String = "TEXT", // TEXT, PHOTO, VIDEO, POLL, ANNOUNCEMENT, AI_ART
+    val postType: String = "TEXT", // TEXT, PHOTO, VIDEO, FILE, POLL, ANNOUNCEMENT, AI_ART
     val mediaData: String? = null,
     val videoUrl: String? = null,
     val videoDurationSec: Long = 0L,
+    val fileUrl: String? = null,
     val mediaFileName: String? = null,
     val mediaSizeKb: Long = 0L,
     val mediaAspectRatio: String? = null,
@@ -353,7 +358,10 @@ data class CommunityMessage(
     val text: String = "",
     val mediaData: String? = null,
     val videoUrl: String? = null,
-    val messageType: String = "TEXT", // TEXT, IMAGE, VIDEO, ANNOUNCEMENT
+    val fileUrl: String? = null,
+    val fileName: String? = null,
+    val fileSizeKb: Long = 0L,
+    val messageType: String = "TEXT", // TEXT, IMAGE, VIDEO, FILE, ANNOUNCEMENT
     val replyToId: String? = null,
     val replyToSnippet: String? = null,
     val reaction: String? = null,
@@ -393,7 +401,10 @@ data class PrivateMessage(
     val text: String = "",
     val mediaData: String? = null,
     val videoUrl: String? = null,
-    val messageType: String = "TEXT", // TEXT, IMAGE, VIDEO, SHARED_POST, VOICE_NOTE
+    val fileUrl: String? = null,
+    val fileName: String? = null,
+    val fileSizeKb: Long = 0L,
+    val messageType: String = "TEXT", // TEXT, IMAGE, VIDEO, FILE, SHARED_POST, VOICE_NOTE
     val replyToId: String? = null,
     val replyToSnippet: String? = null,
     val reaction: String? = null,
@@ -542,6 +553,8 @@ data class UnifiedFeedItem(
     val mediaData: String? = null,
     val videoUrl: String? = null,
     val videoDurationSec: Long = 0L,
+    val fileUrl: String? = null,
+    val mediaFileName: String? = null,
     val mediaSizeKb: Long = 0L,
     val tags: List<String> = emptyList(),
     val location: String? = null,
@@ -575,6 +588,8 @@ fun SocialPost.toUnified(): UnifiedFeedItem = UnifiedFeedItem(
     mediaData = mediaData,
     videoUrl = videoUrl,
     videoDurationSec = videoDurationSec,
+    fileUrl = fileUrl,
+    mediaFileName = mediaFileName,
     mediaSizeKb = mediaSizeKb,
     tags = tags,
     location = location,
@@ -608,6 +623,8 @@ fun CommunityPost.toUnified(): UnifiedFeedItem = UnifiedFeedItem(
     mediaData = mediaData,
     videoUrl = videoUrl,
     videoDurationSec = videoDurationSec,
+    fileUrl = fileUrl,
+    mediaFileName = mediaFileName,
     mediaSizeKb = mediaSizeKb,
     tags = tags,
     location = location,

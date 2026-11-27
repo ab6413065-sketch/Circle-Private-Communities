@@ -72,6 +72,7 @@ import com.example.data.model.SocialPost
 import com.example.data.model.UiState
 import com.example.data.model.toUnified
 import com.example.ui.components.CircleEmptyState
+import com.example.ui.components.CircleMediaImage
 import com.example.ui.components.ReportContentDialog
 import com.example.ui.components.UnifiedCommentsBottomSheet
 import com.example.ui.components.UserAvatar
@@ -330,9 +331,9 @@ fun VideoFeedScreen(
                         },
                         modifier = Modifier.fillMaxSize()
                     )
-                } else if (thumbBitmap != null) {
-                    Image(
-                        bitmap = thumbBitmap.asImageBitmap(),
+                } else if (!video.mediaData.isNullOrBlank() || thumbBitmap != null) {
+                    CircleMediaImage(
+                        source = video.mediaData,
                         contentDescription = "Short video preview",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

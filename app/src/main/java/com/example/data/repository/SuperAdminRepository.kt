@@ -143,6 +143,30 @@ class SuperAdminRepository(private val db: FirebaseFirestore) {
         throw handleFirestoreError(e as Exception, OperationType.WRITE, "communities/$communityId")
     }
 
+    suspend fun overrideCommunityPermissions(
+        adminName: String,
+        communityId: String,
+        adminOnlyMode: Boolean,
+        allowMembersToAddMembers: Boolean
+    ): Result<Unit> = runCatching {
+        db.collection("communities").document(communityId).update(
+            mapOf(
+                "adminOnlyMode" to adminOnlyMode,
+                "allowMembersToAddMembers" to allowMembersToAddMembers,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        appendAuditLog(
+            adminName = adminName,
+            action = "COMMUNITY_PERMISSIONS_OVERRIDE",
+            targetType = "COMMUNITY",
+            targetId = communityId,
+            reason = "adminOnlyMode=$adminOnlyMode, allowMembersToAddMembers=$allowMembersToAddMembers"
+        )
+    }.recoverCatching { e ->
+        throw handleFirestoreError(e as Exception, OperationType.UPDATE, "communities/$communityId/permissions")
+    }
+
     suspend fun resolveReport(
         adminName: String,
         report: SafetyReport,

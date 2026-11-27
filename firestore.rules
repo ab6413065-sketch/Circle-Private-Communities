@@ -85,6 +85,30 @@ service cloud.firestore {
       return isCommunityOwner(communityId) || isCommunityCoAdmin(communityId);
     }
 
+    function isMemberMuted(communityId) {
+      return isCommunityMember(communityId) &&
+        'muted' in get(/databases/$(database)/documents/communities/$(communityId)/members/$(request.auth.uid)).data &&
+        get(/databases/$(database)/documents/communities/$(communityId)/members/$(request.auth.uid)).data.muted == true;
+    }
+
+    function canMemberPostOrChat(communityId) {
+      return isSuperAdmin() || isCommunityModerator(communityId) || (
+        isCommunityMember(communityId) &&
+        !isMemberMuted(communityId) &&
+        (!('adminOnlyMode' in communityDoc(communityId).data) || communityDoc(communityId).data.adminOnlyMode == false)
+      );
+    }
+
+    function canMemberAddNewMembers(communityId) {
+      return isCommunityMember(communityId) &&
+        !isMemberMuted(communityId) &&
+        exists(/databases/$(database)/documents/communities/$(communityId)) &&
+        communityDoc(communityId).data.visibility == 'PUBLIC' &&
+        communityDoc(communityId).data.status == 'ACTIVE' &&
+        (!('allowMembersToAddMembers' in communityDoc(communityId).data) ||
+          communityDoc(communityId).data.allowMembersToAddMembers == true);
+    }
+
     function isDeterministicPairIdForUser(docId) {
       return isValidId(docId) && (
         docId.matches('^' + request.auth.uid + '_.+$') ||
@@ -125,7 +149,7 @@ service cloud.firestore {
     function isValidPrivateMessageCreate(data) {
       return data.senderId == request.auth.uid &&
         (!('text' in data) || (data.text is string && data.text.size() <= 2500)) &&
-        (!('messageType' in data) || data.messageType in ['TEXT', 'IMAGE', 'VIDEO', 'SHARED_POST', 'VOICE_NOTE']);
+        (!('messageType' in data) || data.messageType in ['TEXT', 'IMAGE', 'VIDEO', 'FILE', 'SHARED_POST', 'VOICE_NOTE']);
     }
 
     function validAccessKeyJoin(communityId, keyHash) {
@@ -198,7 +222,11 @@ service cloud.firestore {
 
       match /memberships/{communityId} {
         allow read: if isSelf(userId) || isSuperAdmin();
-        allow create, update: if (isSelf(userId) && isActiveUser()) || isCommunityAdmin(communityId) || isSuperAdmin();
+        allow create: if (isSelf(userId) && isActiveUser()) ||
+          isCommunityAdmin(communityId) ||
+          (canMemberAddNewMembers(communityId) && isActiveUser() && request.resource.data.role == 'MEMBER') ||
+          isSuperAdmin();
+        allow update: if (isSelf(userId) && isActiveUser()) || isCommunityAdmin(communityId) || isSuperAdmin();
         allow delete: if isSelf(userId) || isCommunityAdmin(communityId) || isSuperAdmin();
       }
 
@@ -411,6 +439,15 @@ service cloud.firestore {
         request.resource.data.status == resource.data.status &&
         (!('visibility' in request.resource.data) || request.resource.data.visibility in ['PRIVATE', 'PUBLIC'])
       ) || (
+        // Owner transfers full ownership to an existing community member (demoting self to CO_ADMIN)
+        isCommunityOwner(communityId) &&
+        isActiveUser() &&
+        request.resource.data.status == resource.data.status &&
+        request.resource.data.ownerId != resource.data.ownerId &&
+        request.resource.data.ownerId is string &&
+        exists(/databases/$(database)/documents/communities/$(communityId)/members/$(request.resource.data.ownerId)) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ownerId', 'ownerName', 'coAdminId', 'updatedAt'])
+      ) || (
         isSignedIn() && isActiveUser() &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberCount', 'postCount', 'updatedAt'])
       );
@@ -438,8 +475,10 @@ service cloud.firestore {
         allow create: if isSignedIn() && isActiveUser() && (
           // Owner self-registers during community creation
           (isSelf(memberUid) && isCommunityOwner(communityId) && request.resource.data.role == 'OWNER') ||
-          // Admin approves a join request
+          // Admin approves a join request or adds a member
           (isCommunityAdmin(communityId) && request.resource.data.role == 'MEMBER') ||
+          // Regular non-muted member adds a friend/member in an open PUBLIC community (when allowed)
+          (canMemberAddNewMembers(communityId) && request.resource.data.role == 'MEMBER') ||
           // New member joins private circle via verified SHA-256 accessKey
           (
             isSelf(memberUid) &&
@@ -464,10 +503,16 @@ service cloud.firestore {
         allow update: if isSuperAdmin() || (
           isCommunityOwner(communityId) &&
           memberUid != communityDoc(communityId).data.ownerId &&
-          request.resource.data.role in ['MEMBER', 'MODERATOR', 'CO_ADMIN', 'ADMIN']
+          request.resource.data.role in ['MEMBER', 'MODERATOR', 'CO_ADMIN', 'ADMIN', 'OWNER']
+        ) || (
+          // Owner self-demotes to CO_ADMIN during atomic ownership transfer
+          isCommunityOwner(communityId) &&
+          isSelf(memberUid) &&
+          request.resource.data.role == 'CO_ADMIN'
         ) || (
           isCommunityCoAdmin(communityId) &&
           memberUid != communityDoc(communityId).data.ownerId &&
+          resource.data.role in ['MEMBER', 'MODERATOR'] &&
           request.resource.data.role in ['MEMBER', 'MODERATOR']
         );
 
@@ -477,11 +522,11 @@ service cloud.firestore {
           (isCommunityCoAdmin(communityId) && resource.data.role in ['MEMBER', 'MODERATOR']);
       }
 
-      // Community Feed Posts (Strictly member-only)
+      // Community Feed Posts (Strictly member-only + Admin-Only Mode & per-member mute enforcement)
       match /posts/{postId} {
         allow read: if isCommunityMember(communityId) || isCommunityOwner(communityId) || isSuperAdmin();
 
-        allow create: if (isCommunityMember(communityId) || isCommunityOwner(communityId)) && isActiveUser() &&
+        allow create: if canMemberPostOrChat(communityId) && isActiveUser() &&
           request.resource.data.authorId == request.auth.uid &&
           request.resource.data.communityId == communityId &&
           (request.resource.data.pinned == false || isCommunityModerator(communityId));
@@ -500,7 +545,7 @@ service cloud.firestore {
 
         match /comments/{commentId} {
           allow read: if isCommunityMember(communityId) || isCommunityOwner(communityId) || isSuperAdmin();
-          allow create: if (isCommunityMember(communityId) || isCommunityOwner(communityId)) && isActiveUser() &&
+          allow create: if canMemberPostOrChat(communityId) && isActiveUser() &&
             request.resource.data.authorId == request.auth.uid;
           allow delete: if isSuperAdmin() ||
             isCommunityModerator(communityId) ||
@@ -508,11 +553,11 @@ service cloud.firestore {
         }
       }
 
-      // Real-Time Community Chat (Strictly member-only + role-checked announcements/moderation)
+      // Real-Time Community Chat (Strictly member-only + Admin-Only Mode, per-member mute & role checks)
       match /messages/{messageId} {
         allow read: if isCommunityMember(communityId) || isCommunityOwner(communityId) || isSuperAdmin();
 
-        allow create: if (isCommunityMember(communityId) || isCommunityOwner(communityId)) && isActiveUser() &&
+        allow create: if canMemberPostOrChat(communityId) && isActiveUser() &&
           request.resource.data.senderId == request.auth.uid &&
           (request.resource.data.messageType != 'ANNOUNCEMENT' || isCommunityModerator(communityId));
 
@@ -540,7 +585,7 @@ service cloud.firestore {
         isCommunityOwner(request.resource.data.communityId);
 
       allow update: if isSuperAdmin() ||
-        (isSignedIn() && resource.data.ownerId == request.auth.uid) ||
+        (isSignedIn() && (resource.data.ownerId == request.auth.uid || isCommunityOwner(resource.data.communityId))) ||
         (
           isSignedIn() && isActiveUser() &&
           resource.data.active == true &&
@@ -548,7 +593,7 @@ service cloud.firestore {
           request.resource.data.usedCount == resource.data.usedCount + 1
         );
 
-      allow delete: if isSuperAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow delete: if isSuperAdmin() || (isSignedIn() && (resource.data.ownerId == request.auth.uid || isCommunityOwner(resource.data.communityId)));
     }
 
     // -------------------------------------------------------------------------

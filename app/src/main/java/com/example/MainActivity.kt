@@ -404,7 +404,8 @@ private fun CircleAuthenticatedApp(
                         viewModel.showMessage(err.message ?: "Unable to open update link.")
                     }
             },
-            onDismiss = { viewModel.dismissUpdatePrompt() }
+            onDismiss = { viewModel.dismissUpdatePrompt() },
+            onLinkCopied = { viewModel.showMessage("Update link copied to clipboard!") }
         )
     }
 

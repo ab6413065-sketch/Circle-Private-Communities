@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import com.example.core.CloudStorageUploader
 import com.example.core.CryptoUtils
 import com.example.core.OperationType
 import com.example.core.handleFirestoreError
@@ -11,6 +12,7 @@ import com.example.data.model.CommunityMessage
 import com.example.data.model.CommunityPost
 import com.example.data.model.CommunitySecret
 import com.example.data.model.PostComment
+import com.example.data.model.PublicProfile
 import com.example.data.model.UserMembership
 import com.example.data.model.UserProfile
 import com.google.firebase.Firebase
@@ -211,7 +213,9 @@ class CommunityRepository(private val db: FirebaseFirestore) {
         maxUses: Long,
         expiresInDays: Int?,
         visibility: String = "PRIVATE",
-        joinApprovalRequired: Boolean = false
+        joinApprovalRequired: Boolean = false,
+        adminOnlyMode: Boolean = false,
+        allowMembersToAddMembers: Boolean = (visibility == "PUBLIC")
     ): Result<Pair<String, CommunitySecret>> = runCatching {
         val uid = requireUid()
         val cleanName = name.trim().take(80)
@@ -241,6 +245,8 @@ class CommunityRepository(private val db: FirebaseFirestore) {
                 "coverData" to coverData,
                 "visibility" to visibility,
                 "joinApprovalRequired" to joinApprovalRequired,
+                "adminOnlyMode" to adminOnlyMode,
+                "allowMembersToAddMembers" to allowMembersToAddMembers,
                 "status" to "ACTIVE",
                 "memberCount" to 1L,
                 "postCount" to 0L,
@@ -269,6 +275,7 @@ class CommunityRepository(private val db: FirebaseFirestore) {
                 "displayName" to profile.displayName,
                 "avatarData" to profile.avatarData,
                 "role" to "OWNER",
+                "muted" to false,
                 "joinedViaKeyHash" to null,
                 "joinedAt" to FieldValue.serverTimestamp()
             )
@@ -366,6 +373,7 @@ class CommunityRepository(private val db: FirebaseFirestore) {
                 "displayName" to profile.displayName,
                 "avatarData" to profile.avatarData,
                 "role" to "MEMBER",
+                "muted" to false,
                 "joinedAt" to FieldValue.serverTimestamp()
             )
         )
@@ -404,6 +412,7 @@ class CommunityRepository(private val db: FirebaseFirestore) {
                     "displayName" to request.displayName,
                     "avatarData" to request.avatarData,
                     "role" to "MEMBER",
+                    "muted" to false,
                     "joinedAt" to FieldValue.serverTimestamp()
                 )
             )
@@ -475,6 +484,7 @@ class CommunityRepository(private val db: FirebaseFirestore) {
                 "displayName" to profile.displayName,
                 "avatarData" to profile.avatarData,
                 "role" to "MEMBER",
+                "muted" to false,
                 "joinedViaKeyHash" to keyHash,
                 "joinedAt" to FieldValue.serverTimestamp()
             )
@@ -511,7 +521,9 @@ class CommunityRepository(private val db: FirebaseFirestore) {
         coverPreset: String,
         coverData: String? = null,
         visibility: String = "PRIVATE",
-        joinApprovalRequired: Boolean = false
+        joinApprovalRequired: Boolean = false,
+        adminOnlyMode: Boolean? = null,
+        allowMembersToAddMembers: Boolean? = null
     ): Result<Unit> = runCatching {
         val uid = requireUid()
         val updates = mutableMapOf<String, Any?>(
@@ -525,6 +537,8 @@ class CommunityRepository(private val db: FirebaseFirestore) {
             "updatedAt" to FieldValue.serverTimestamp()
         )
         if (coverData != null) updates["coverData"] = coverData
+        if (adminOnlyMode != null) updates["adminOnlyMode"] = adminOnlyMode
+        if (allowMembersToAddMembers != null) updates["allowMembersToAddMembers"] = allowMembersToAddMembers
         val batch = db.batch()
         batch.update(db.collection("communities").document(communityId), updates)
         batch.update(
@@ -540,6 +554,128 @@ class CommunityRepository(private val db: FirebaseFirestore) {
         Unit
     }.recoverCatching { e ->
         throw handleFirestoreError(e as Exception, OperationType.UPDATE, "communities/$communityId")
+    }
+
+    suspend fun updateCommunityPermissions(
+        communityId: String,
+        adminOnlyMode: Boolean,
+        allowMembersToAddMembers: Boolean
+    ): Result<Unit> = runCatching {
+        db.collection("communities").document(communityId).update(
+            mapOf(
+                "adminOnlyMode" to adminOnlyMode,
+                "allowMembersToAddMembers" to allowMembersToAddMembers,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Unit
+    }.recoverCatching { e ->
+        throw handleFirestoreError(e as Exception, OperationType.UPDATE, "communities/$communityId/permissions")
+    }
+
+    suspend fun setMemberMuted(
+        communityId: String,
+        targetMemberUid: String,
+        muted: Boolean
+    ): Result<Unit> = runCatching {
+        db.collection("communities").document(communityId)
+            .collection("members").document(targetMemberUid)
+            .update("muted", muted)
+            .await()
+        Unit
+    }.recoverCatching { e ->
+        throw handleFirestoreError(e as Exception, OperationType.UPDATE, "communities/$communityId/members/$targetMemberUid/mute")
+    }
+
+    suspend fun addMemberToCommunity(
+        community: Community,
+        targetProfile: PublicProfile
+    ): Result<Unit> = runCatching {
+        require(targetProfile.userId.isNotBlank()) { "Invalid user account selected." }
+        val commRef = db.collection("communities").document(community.id)
+        val existing = commRef.collection("members").document(targetProfile.userId).get().await()
+        if (existing.exists()) {
+            throw IllegalStateException("${targetProfile.displayName} is already a member of ${community.name}.")
+        }
+        val batch = db.batch()
+        batch.set(
+            commRef.collection("members").document(targetProfile.userId),
+            hashMapOf(
+                "userId" to targetProfile.userId,
+                "username" to targetProfile.username,
+                "displayName" to targetProfile.displayName,
+                "avatarData" to targetProfile.avatarData,
+                "role" to "MEMBER",
+                "muted" to false,
+                "joinedAt" to FieldValue.serverTimestamp()
+            )
+        )
+        batch.set(
+            db.collection("users").document(targetProfile.userId).collection("memberships").document(community.id),
+            hashMapOf(
+                "communityId" to community.id,
+                "communityName" to community.name,
+                "category" to community.category,
+                "coverPreset" to community.coverPreset,
+                "visibility" to community.visibility,
+                "role" to "MEMBER",
+                "joinedAt" to FieldValue.serverTimestamp()
+            )
+        )
+        batch.update(
+            commRef,
+            mapOf("memberCount" to FieldValue.increment(1L), "updatedAt" to FieldValue.serverTimestamp())
+        )
+        batch.commit().await()
+        Unit
+    }.recoverCatching { e ->
+        throw handleFirestoreError(e as Exception, OperationType.WRITE, "communities/${community.id}/addMember")
+    }
+
+    /**
+     * Transfers full OWNER control from current owner to target member/co-admin,
+     * atomically demoting the previous owner to CO_ADMIN.
+     */
+    suspend fun transferCommunityOwnership(
+        community: Community,
+        targetMember: CommunityMember
+    ): Result<Unit> = runCatching {
+        val currentOwnerUid = requireUid()
+        require(community.ownerId == currentOwnerUid) { "Only the current community Owner can transfer ownership." }
+        require(targetMember.userId.isNotBlank() && targetMember.userId != currentOwnerUid) {
+            "Select another member or Co-Admin to transfer ownership to."
+        }
+        val commRef = db.collection("communities").document(community.id)
+        val batch = db.batch()
+        batch.update(
+            commRef,
+            mapOf(
+                "ownerId" to targetMember.userId,
+                "ownerName" to targetMember.displayName,
+                "coAdminId" to currentOwnerUid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        )
+        batch.update(
+            commRef.collection("members").document(targetMember.userId),
+            mapOf("role" to "OWNER", "muted" to false)
+        )
+        batch.update(
+            db.collection("users").document(targetMember.userId).collection("memberships").document(community.id),
+            "role", "OWNER"
+        )
+        batch.update(
+            commRef.collection("members").document(currentOwnerUid),
+            "role", "CO_ADMIN"
+        )
+        batch.update(
+            db.collection("users").document(currentOwnerUid).collection("memberships").document(community.id),
+            "role", "CO_ADMIN"
+        )
+        batch.commit().await()
+        Unit
+    }.recoverCatching { e ->
+        throw handleFirestoreError(e as Exception, OperationType.UPDATE, "communities/${community.id}/transferOwnership")
     }
 
     suspend fun regeneratePasscode(community: Community, secret: CommunitySecret): Result<String> = runCatching {
@@ -722,6 +858,7 @@ class CommunityRepository(private val db: FirebaseFirestore) {
         mediaData: String? = null,
         videoUrl: String? = null,
         videoDurationSec: Long = 0L,
+        fileUrl: String? = null,
         mediaFileName: String? = null,
         mediaSizeKb: Long = 0L,
         mediaAspectRatio: String? = null,
@@ -734,6 +871,11 @@ class CommunityRepository(private val db: FirebaseFirestore) {
         pinned: Boolean = false
     ): Result<Unit> = runCatching {
         val uid = requireUid()
+        val safeVideoUrl = CloudStorageUploader.sanitizeCloudUrlOrNull(videoUrl)
+        val safeFileUrl = CloudStorageUploader.sanitizeCloudUrlOrNull(fileUrl)
+        if (postType == "VIDEO" && safeVideoUrl == null) {
+            throw IllegalArgumentException("Video must be uploaded to cloud storage before posting.")
+        }
         val commRef = db.collection("communities").document(communityId)
         val postRef = commRef.collection("posts").document()
         val pollExpiresAt = pollExpiresInHours?.takeIf { it > 0 }?.let { hrs ->
@@ -753,8 +895,9 @@ class CommunityRepository(private val db: FirebaseFirestore) {
                 "caption" to caption.trim().take(2000),
                 "postType" to postType,
                 "mediaData" to mediaData,
-                "videoUrl" to videoUrl?.trim()?.takeIf { it.isNotBlank() },
+                "videoUrl" to safeVideoUrl,
                 "videoDurationSec" to videoDurationSec,
+                "fileUrl" to safeFileUrl,
                 "mediaFileName" to mediaFileName,
                 "mediaSizeKb" to mediaSizeKb,
                 "mediaAspectRatio" to mediaAspectRatio,
@@ -862,11 +1005,22 @@ class CommunityRepository(private val db: FirebaseFirestore) {
         text: String,
         mediaData: String? = null,
         videoUrl: String? = null,
+        fileUrl: String? = null,
+        fileName: String? = null,
+        fileSizeKb: Long = 0L,
         messageType: String = "TEXT",
         replyToId: String? = null,
         replyToSnippet: String? = null
     ): Result<Unit> = runCatching {
         val uid = requireUid()
+        val safeVideoUrl = CloudStorageUploader.sanitizeCloudUrlOrNull(videoUrl)
+        val safeFileUrl = CloudStorageUploader.sanitizeCloudUrlOrNull(fileUrl)
+        if (messageType == "VIDEO" && safeVideoUrl == null) {
+            throw IllegalArgumentException("Video must be uploaded to cloud storage before sending.")
+        }
+        if (messageType == "FILE" && safeFileUrl == null) {
+            throw IllegalArgumentException("File must be uploaded to cloud storage before sending.")
+        }
         db.collection("communities").document(communityId).collection("messages").add(
             hashMapOf(
                 "communityId" to communityId,
@@ -874,7 +1028,10 @@ class CommunityRepository(private val db: FirebaseFirestore) {
                 "senderName" to senderName,
                 "text" to text.trim().take(2000),
                 "mediaData" to mediaData,
-                "videoUrl" to videoUrl?.trim()?.takeIf { it.isNotBlank() },
+                "videoUrl" to safeVideoUrl,
+                "fileUrl" to safeFileUrl,
+                "fileName" to fileName?.take(120),
+                "fileSizeKb" to fileSizeKb.coerceAtLeast(0L),
                 "messageType" to messageType,
                 "replyToId" to replyToId,
                 "replyToSnippet" to replyToSnippet,
@@ -883,6 +1040,9 @@ class CommunityRepository(private val db: FirebaseFirestore) {
                 "createdAt" to FieldValue.serverTimestamp()
             )
         ).await()
+        Unit
+    }.recoverCatching { e ->
+        throw handleFirestoreError(e as Exception, OperationType.CREATE, "communities/$communityId/messages")
     }
 
     suspend fun editCommunityMessage(communityId: String, messageId: String, newText: String): Result<Unit> = runCatching {

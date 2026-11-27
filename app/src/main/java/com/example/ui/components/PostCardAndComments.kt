@@ -116,6 +116,7 @@ fun UnifiedPostCard(
     val isLiked = item.likedByUids.contains(currentUserId)
     val isMine = item.authorId == currentUserId
     val mediaBitmap = rememberBase64Bitmap(item.mediaData)
+    val hasMediaImage = !item.mediaData.isNullOrBlank()
     val playableVideoUrl = remember(item.videoUrl, item.caption) {
         extractPlayableVideoUrl(item.videoUrl, item.caption)
     }
@@ -129,9 +130,9 @@ fun UnifiedPostCard(
     var showReportDialog by remember { mutableStateOf(false) }
     var showEditDialog by remember { mutableStateOf(false) }
 
-    if (showFullMedia && mediaBitmap != null) {
-        FullScreenMediaViewerDialog(
-            bitmap = mediaBitmap,
+    if (showFullMedia && !item.mediaData.isNullOrBlank()) {
+        FullScreenCloudMediaDialog(
+            mediaSource = item.mediaData,
             caption = item.caption,
             sizeInfo = "${item.mediaSizeKb} KB · ${item.postType}",
             onDismiss = { showFullMedia = false },
@@ -481,7 +482,7 @@ fun UnifiedPostCard(
                 }
             }
 
-            // Video or Photo Media
+            // Video, Photo, or Cloud File Media
             if (isVideo) {
                 Spacer(Modifier.height(10.dp))
                 CircleInlineVideoPlayer(
@@ -495,10 +496,10 @@ fun UnifiedPostCard(
                         showVideoPlayer = true
                     }
                 )
-            } else if (mediaBitmap != null) {
+            } else if (hasMediaImage) {
                 Spacer(Modifier.height(10.dp))
-                Image(
-                    bitmap = mediaBitmap.asImageBitmap(),
+                CircleMediaImage(
+                    source = item.mediaData,
                     contentDescription = "Post media",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -506,6 +507,16 @@ fun UnifiedPostCard(
                         .height(235.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .clickable { showFullMedia = true }
+                )
+            }
+
+            if (!item.fileUrl.isNullOrBlank()) {
+                Spacer(Modifier.height(10.dp))
+                FileAttachmentCard(
+                    fileUrl = item.fileUrl,
+                    fileName = item.mediaFileName,
+                    fileSizeKb = item.mediaSizeKb,
+                    onError = onMessageToast
                 )
             }
 

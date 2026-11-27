@@ -179,6 +179,7 @@ fun CircleInlineVideoPlayer(
     val density = LocalDensity.current
     val cornerRadiusPx = remember(cornerRadius, density) { with(density) { cornerRadius.toPx() } }
     val thumbnailBitmap = rememberBase64Bitmap(thumbnailBase64)
+    val hasThumbnail = thumbnailBitmap != null || !thumbnailBase64.isNullOrBlank()
     val cleanUrl = remember(videoUrl) { videoUrl?.trim()?.takeIf { it.isNotBlank() } }
 
     var isActivated by remember(cleanUrl, autoPlay) { mutableStateOf(autoPlay && cleanUrl != null) }
@@ -354,9 +355,9 @@ fun CircleInlineVideoPlayer(
             // Thumbnail or clean dark gradient backdrop while idle, loading, or failed
             val showBackdrop = !isActivated || !firstFrameRendered || playbackError != null
             if (showBackdrop) {
-                if (thumbnailBitmap != null) {
-                    Image(
-                        bitmap = thumbnailBitmap.asImageBitmap(),
+                if (hasThumbnail) {
+                    CircleMediaImage(
+                        source = thumbnailBase64,
                         contentDescription = "Video thumbnail",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -477,11 +478,11 @@ fun CircleInlineVideoPlayer(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
-                            if (thumbnailBitmap != null) Color.Black.copy(alpha = 0.32f)
+                            if (hasThumbnail) Color.Black.copy(alpha = 0.32f)
                             else Color.Black.copy(alpha = 0.72f)
                         )
                         .padding(12.dp),
-                    contentAlignment = if (thumbnailBitmap != null) Alignment.BottomCenter else Alignment.Center
+                    contentAlignment = if (hasThumbnail) Alignment.BottomCenter else Alignment.Center
                 ) {
                     Surface(
                         color = Color.Black.copy(alpha = 0.78f),
@@ -779,9 +780,9 @@ fun CircleFullscreenVideoDialog(
                     }
                 }
 
-                if ((!firstFrameRendered || playbackError != null || cleanUrl == null) && thumb != null) {
-                    Image(
-                        bitmap = thumb.asImageBitmap(),
+                if ((!firstFrameRendered || playbackError != null || cleanUrl == null) && (!thumbnailBase64.isNullOrBlank() || thumb != null)) {
+                    CircleMediaImage(
+                        source = thumbnailBase64,
                         contentDescription = "Video preview thumbnail",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize()

@@ -83,6 +83,18 @@ class SuperAdminViewModel(
         }
     }
 
+    fun overrideCommunityPermissions(
+        communityId: String,
+        adminOnlyMode: Boolean,
+        allowMembersToAddMembers: Boolean
+    ) {
+        viewModelScope.launch {
+            repo.overrideCommunityPermissions(adminName, communityId, adminOnlyMode, allowMembersToAddMembers)
+                .onSuccess { _feedback.value = "Community permission override applied." }
+                .onFailure { _feedback.value = it.localizedMessage ?: "Failed to update community permissions." }
+        }
+    }
+
     fun resolveReport(report: SafetyReport, status: String, note: String, removePost: Boolean = false) {
         viewModelScope.launch {
             repo.resolveReport(adminName, report, status, note, removePost)

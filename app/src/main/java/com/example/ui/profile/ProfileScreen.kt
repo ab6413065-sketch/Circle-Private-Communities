@@ -8,8 +8,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -20,45 +20,62 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
-import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlayCircleOutline
+import androidx.compose.material.icons.filled.Poll
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -71,6 +88,7 @@ import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -83,35 +101,46 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.APP_VERSION
 import com.example.core.AppUpdateState
 import com.example.core.CircleNotificationManager
+import com.example.core.CloudStorageUploader
 import com.example.core.MediaUtils
 import com.example.core.ThemePreferenceState
 import com.example.data.model.ProfileBadges
 import com.example.data.model.ProfileFrames
 import com.example.data.model.ProfileThemes
+import com.example.data.model.PublicProfile
+import com.example.data.model.SocialPost
 import com.example.data.model.UiState
+import com.example.ui.components.CircleInlineVideoPlayer
 import com.example.ui.components.CircleLoadingState
+import com.example.ui.components.CircleMediaImage
 import com.example.ui.components.GlassCard
+import com.example.ui.components.NativeVideoPlayerDialog
 import com.example.ui.components.ProfileThemeBanner
+import com.example.ui.components.ReportContentDialog
 import com.example.ui.components.RolePill
 import com.example.ui.components.UserAvatar
-import com.example.ui.components.rememberBase64Bitmap
+import com.example.ui.components.UserProfilePreviewDialog
+import com.example.ui.components.extractPlayableVideoUrl
+import com.example.ui.components.formatDuration
 import com.example.ui.theme.CircleThemeAccent
 import com.example.ui.theme.ClassicNavy
 import com.example.ui.theme.JetBrainsMonoFamily
-import com.example.APP_VERSION
 import com.example.ui.viewmodel.CircleViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -147,9 +176,10 @@ fun ProfileScreen(
     val myReportsState by viewModel.myReportsState.collectAsStateWithLifecycle()
     val friendsState by viewModel.friendsState.collectAsStateWithLifecycle()
     val incomingReqState by viewModel.incomingFriendRequestsState.collectAsStateWithLifecycle()
+    val outgoingReqState by viewModel.outgoingFriendRequestsState.collectAsStateWithLifecycle()
     val followersState by viewModel.followersState.collectAsStateWithLifecycle()
     val followingState by viewModel.followingState.collectAsStateWithLifecycle()
-    val profilesState by viewModel.discoverableProfilesState.collectAsStateWithLifecycle()
+    val friendSearchState by viewModel.friendSearchResults.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     var osPushPermitted by remember { mutableStateOf(CircleNotificationManager.hasNotificationPermission(context)) }
 
@@ -173,29 +203,40 @@ fun ProfileScreen(
     val myReports = (myReportsState as? UiState.Success)?.data ?: emptyList()
     val friends = (friendsState as? UiState.Success)?.data ?: emptyList()
     val incomingRequests = (incomingReqState as? UiState.Success)?.data ?: emptyList()
+    val outgoingReqUids = remember(outgoingReqState) {
+        ((outgoingReqState as? UiState.Success)?.data ?: emptyList()).map { it.toUid }.toSet()
+    }
     val followers = (followersState as? UiState.Success)?.data ?: emptyList()
     val following = (followingState as? UiState.Success)?.data ?: emptyList()
-    val discoverProfiles = (profilesState as? UiState.Success)?.data ?: emptyList()
 
-    var selectedContentTab by remember { mutableIntStateOf(0) } // 0 Posts, 1 Videos, 2 Photos, 3 Shared, 4 Communities
+    // 0 = Posts Grid, 1 = Videos Grid, 2 = Communities, 3 = Saved & Collections
+    var selectedGridTab by remember { mutableIntStateOf(0) }
     var selectedCollectionId by remember { mutableStateOf<String?>(null) }
 
+    var showProfileMenuSheet by remember { mutableStateOf(false) }
     var showCustomizeDialog by remember { mutableStateOf(false) }
     var showSocialGraphSheet by remember { mutableStateOf(false) }
-    var socialGraphTab by remember { mutableIntStateOf(0) } // 0 Requests, 1 Friends, 2 Followers, 3 Following, 4 Discover
+    var socialGraphTab by remember { mutableIntStateOf(0) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showCreateCollectionDialog by remember { mutableStateOf(false) }
     var showDeleteAccountConfirm by remember { mutableStateOf(false) }
     var appealReportId by remember { mutableStateOf<String?>(null) }
     var appealText by remember { mutableStateOf("") }
+    var selectedPostPreview by remember { mutableStateOf<SocialPost?>(null) }
+    var fullscreenVideoPost by remember { mutableStateOf<SocialPost?>(null) }
 
     val profile = (profileState as? UiState.Success)?.data
 
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null && profile != null) {
             scope.launch {
-                val res = MediaUtils.compressUriToBase64(context, uri, maxDimension = 512, maxChars = 200_000)
-                if (res != null) {
+                viewModel.showMessage("Uploading profile photo...")
+                CloudStorageUploader.uploadImageUri(
+                    context = context,
+                    uri = uri,
+                    folderPath = "users/${viewModel.currentUserId}/avatars",
+                    maxDimension = 512
+                ).onSuccess { res ->
                     viewModel.updateUserProfile(
                         displayName = profile.displayName,
                         username = profile.username,
@@ -206,8 +247,10 @@ fun ProfileScreen(
                         profileFrame = profile.profileFrame,
                         profileBadge = profile.profileBadge,
                         accountPrivate = profile.accountPrivate,
-                        avatarData = res.base64
+                        avatarData = res.downloadUrl
                     )
+                }.onFailure { err ->
+                    viewModel.showMessage(err.localizedMessage ?: "Avatar upload failed.")
                 }
             }
         }
@@ -216,8 +259,13 @@ fun ProfileScreen(
     val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null && profile != null) {
             scope.launch {
-                val res = MediaUtils.compressUriToBase64(context, uri, maxDimension = 1080, maxChars = 300_000)
-                if (res != null) {
+                viewModel.showMessage("Uploading cover photo...")
+                CloudStorageUploader.uploadImageUri(
+                    context = context,
+                    uri = uri,
+                    folderPath = "users/${viewModel.currentUserId}/covers",
+                    maxDimension = 1280
+                ).onSuccess { res ->
                     viewModel.updateUserProfile(
                         displayName = profile.displayName,
                         username = profile.username,
@@ -228,9 +276,260 @@ fun ProfileScreen(
                         profileFrame = profile.profileFrame,
                         profileBadge = profile.profileBadge,
                         accountPrivate = profile.accountPrivate,
-                        coverData = res.base64
+                        coverData = res.downloadUrl
+                    )
+                }.onFailure { err ->
+                    viewModel.showMessage(err.localizedMessage ?: "Cover upload failed.")
+                }
+            }
+        }
+    }
+
+    // FULLSCREEN VIDEO PLAYER FOR PROFILE GRID
+    if (fullscreenVideoPost != null) {
+        val vp = fullscreenVideoPost!!
+        NativeVideoPlayerDialog(
+            videoUrl = extractPlayableVideoUrl(vp.videoUrl, vp.caption),
+            thumbnailBase64 = vp.mediaData,
+            caption = vp.caption,
+            onDismiss = { fullscreenVideoPost = null }
+        )
+    }
+
+    // GRID TILE POST PREVIEW DIALOG
+    if (selectedPostPreview != null) {
+        val post = selectedPostPreview!!
+        val videoUrl = extractPlayableVideoUrl(post.videoUrl, post.caption)
+        val isVideo = post.postType == "VIDEO" || post.postType == "SHORT_VIDEO" || videoUrl != null
+        AlertDialog(
+            onDismissRequest = { selectedPostPreview = null },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    RolePill(post.postType)
+                    RolePill(post.audience)
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (isVideo) {
+                        CircleInlineVideoPlayer(
+                            videoUrl = videoUrl,
+                            thumbnailBase64 = post.mediaData,
+                            cornerRadius = 12.dp,
+                            onExpandFullscreen = {
+                                selectedPostPreview = null
+                                fullscreenVideoPost = post
+                            }
+                        )
+                    } else if (!post.mediaData.isNullOrBlank()) {
+                        CircleMediaImage(
+                            source = post.mediaData,
+                            contentDescription = "Post photo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                        )
+                    }
+                    if (post.caption.isNotBlank()) {
+                        Text(post.caption, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (!post.pollQuestion.isNullOrBlank()) {
+                        Text("Poll: ${post.pollQuestion}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    }
+                    Text(
+                        text = "${post.likeCount} likes · ${post.commentCount} comments",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            },
+            confirmButton = {
+                TextButton(onClick = { selectedPostPreview = null }) { Text("Close") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        selectedPostPreview = null
+                        viewModel.deleteSocialPost(post)
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Delete")
+                }
+            }
+        )
+    }
+
+    // TOP-RIGHT INSTAGRAM MENU SHEET (Settings, Theme Picker, Check for Updates, Super Admin, Sign Out)
+    if (showProfileMenuSheet && profile != null) {
+        val isCheckingUpdate = appUpdateState is AppUpdateState.Checking
+        val availableUpdate = (appUpdateState as? AppUpdateState.UpdateAvailable)?.info
+        ModalBottomSheet(
+            onDismissRequest = { showProfileMenuSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 6.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Menu & Controls",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+
+                // Super Admin Entry (Server-Verified Only)
+                if (isSuperAdmin) {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showProfileMenuSheet = false
+                                onOpenSuperAdmin()
+                            }
+                            .testTag("open_super_admin_dashboard"),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = ClassicNavy),
+                        border = BorderStroke(1.dp, Color(0xFFD6B26B))
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.AdminPanelSettings, contentDescription = null, tint = Color(0xFFD6B26B), modifier = Modifier.size(28.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Super Admin Dashboard", style = MaterialTheme.typography.titleSmall, color = Color(0xFFF6ECDA), fontWeight = FontWeight.Bold)
+                                Text("Global Users, Communities, Moderation & Updates", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.8f))
+                            }
+                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color(0xFFD6B26B))
+                        }
+                    }
+                }
+
+                // Inline Quick Theme Picker
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.DarkMode, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(10.dp))
+                            Text("Dark Mode", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                            Switch(
+                                checked = themeState.darkMode,
+                                onCheckedChange = onToggleDarkMode,
+                                modifier = Modifier.testTag("menu_dark_mode_switch")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            CircleThemeAccent.entries.forEach { acc ->
+                                FilterChip(
+                                    selected = themeState.accent == acc,
+                                    onClick = { onSelectAccent(acc) },
+                                    label = { Text(acc.displayName, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                ProfileMenuRow(
+                    icon = Icons.Default.Settings,
+                    title = "Settings, Privacy & Push",
+                    subtitle = "Account privacy, push alerts, blocked users & appeals",
+                    testTagName = "open_settings_button",
+                    onClick = {
+                        showProfileMenuSheet = false
+                        showSettingsSheet = true
+                    }
+                )
+
+                ProfileMenuRow(
+                    icon = Icons.Default.SystemUpdate,
+                    title = if (isCheckingUpdate) "Checking for Updates..." else "Check for Updates",
+                    subtitle = if (availableUpdate != null) "v${availableUpdate.latestVersionName} available now!"
+                    else "Current version v$APP_VERSION",
+                    highlight = availableUpdate != null,
+                    testTagName = "menu_check_update_button",
+                    onClick = {
+                        showProfileMenuSheet = false
+                        viewModel.checkForUpdatesManually()
+                    }
+                )
+
+                ProfileMenuRow(
+                    icon = Icons.Default.People,
+                    title = "Friends, Requests & Find People",
+                    subtitle = "${friends.size} friends · ${incomingRequests.size} pending requests",
+                    testTagName = "menu_friends_button",
+                    onClick = {
+                        showProfileMenuSheet = false
+                        socialGraphTab = if (incomingRequests.isNotEmpty()) 0 else 1
+                        showSocialGraphSheet = true
+                    }
+                )
+
+                ProfileMenuRow(
+                    icon = Icons.Default.Bookmark,
+                    title = "Saved & Collections",
+                    subtitle = "${savedPosts.size} saved items in ${collections.size} folders",
+                    onClick = {
+                        showProfileMenuSheet = false
+                        selectedGridTab = 3
+                    }
+                )
+
+                ProfileMenuRow(
+                    icon = Icons.Default.PhotoCamera,
+                    title = "Change Cover Banner",
+                    subtitle = "Upload a custom cloud profile banner",
+                    onClick = {
+                        showProfileMenuSheet = false
+                        coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }
+                )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                ProfileMenuRow(
+                    icon = Icons.AutoMirrored.Filled.Logout,
+                    title = "Sign Out",
+                    subtitle = "Switch account or sign out of CIRCLE",
+                    isDestructive = true,
+                    testTagName = "menu_sign_out_button",
+                    onClick = {
+                        showProfileMenuSheet = false
+                        onSignOut()
+                    }
+                )
+
+                Spacer(Modifier.height(10.dp))
             }
         }
     }
@@ -248,26 +547,25 @@ fun ProfileScreen(
 
         AlertDialog(
             onDismissRequest = { showCustomizeDialog = false },
-            title = { Text("Customize Profile (Live Preview)") },
+            title = { Text("Edit Profile") },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Live Preview Banner Card
                     Surface(
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Box(modifier = Modifier.fillMaxWidth().height(112.dp)) {
+                        Box(modifier = Modifier.fillMaxWidth().height(106.dp)) {
                             ProfileThemeBanner(selectedTheme, profile.coverData, Modifier.fillMaxSize())
                             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
                             Row(
                                 modifier = Modifier.align(Alignment.BottomStart).padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                UserAvatar(displayName, profile.avatarData, size = 50.dp, online = true, profileFrame = selectedFrame)
+                                UserAvatar(displayName, profile.avatarData, size = 48.dp, online = true, profileFrame = selectedFrame)
                                 Spacer(Modifier.width(10.dp))
                                 Column {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -329,12 +627,68 @@ fun ProfileScreen(
         )
     }
 
-    // FRIENDS & FOLLOWING SHEET
+    // FRIENDS & FOLLOWING SHEET (with Report User dialog wired)
     if (showSocialGraphSheet) {
         val friendUids = friends.map { it.friendUid }.toSet()
         val followingUids = following.map { it.userId }.toSet()
-        ModalBottomSheet(onDismissRequest = { showSocialGraphSheet = false }) {
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+        var findFriendsQuery by remember { mutableStateOf("") }
+        var previewUser by remember { mutableStateOf<PublicProfile?>(null) }
+        var reportUserTarget by remember { mutableStateOf<PublicProfile?>(null) }
+
+        if (reportUserTarget != null) {
+            val target = reportUserTarget!!
+            ReportContentDialog(
+                targetLabel = "${target.displayName} (@${target.username})",
+                onDismiss = { reportUserTarget = null },
+                onSubmit = { reason ->
+                    reportUserTarget = null
+                    viewModel.submitReport(
+                        targetType = "USER",
+                        targetId = target.userId,
+                        communityId = "",
+                        targetSummary = "${target.displayName} (@${target.username})",
+                        reason = reason
+                    )
+                }
+            )
+        }
+
+        if (previewUser != null) {
+            val target = previewUser!!
+            UserProfilePreviewDialog(
+                profile = target,
+                isFriend = friendUids.contains(target.userId),
+                isFollowing = followingUids.contains(target.userId),
+                isRequestPending = outgoingReqUids.contains(target.userId),
+                onSendFriendRequest = { viewModel.sendFriendRequest(target) },
+                onToggleFollow = {
+                    if (followingUids.contains(target.userId)) viewModel.unfollowUser(target.userId)
+                    else viewModel.followUser(target)
+                },
+                onMessage = {
+                    previewUser = null
+                    showSocialGraphSheet = false
+                    viewModel.clearFriendSearch()
+                    viewModel.openPrivateChatWith(target.userId, target.displayName, onOpenPrivateChat)
+                },
+                onReport = {
+                    previewUser = null
+                    reportUserTarget = target
+                },
+                onDismiss = { previewUser = null }
+            )
+        }
+
+        ModalBottomSheet(onDismissRequest = {
+            showSocialGraphSheet = false
+            viewModel.clearFriendSearch()
+        }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .navigationBarsPadding()
+            ) {
                 Text("Friends & Following", style = MaterialTheme.typography.headlineMedium)
                 Spacer(Modifier.height(8.dp))
                 ScrollableTabRow(selectedTabIndex = socialGraphTab, edgePadding = 0.dp) {
@@ -342,9 +696,24 @@ fun ProfileScreen(
                     Tab(selected = socialGraphTab == 1, onClick = { socialGraphTab = 1 }, text = { Text("Friends (${friends.size})") })
                     Tab(selected = socialGraphTab == 2, onClick = { socialGraphTab = 2 }, text = { Text("Followers (${followers.size})") })
                     Tab(selected = socialGraphTab == 3, onClick = { socialGraphTab = 3 }, text = { Text("Following (${following.size})") })
-                    Tab(selected = socialGraphTab == 4, onClick = { socialGraphTab = 4 }, text = { Text("Suggested") })
+                    Tab(selected = socialGraphTab == 4, onClick = { socialGraphTab = 4 }, text = { Text("Find Friends") })
                 }
                 Spacer(Modifier.height(10.dp))
+                if (socialGraphTab == 4) {
+                    OutlinedTextField(
+                        value = findFriendsQuery,
+                        onValueChange = {
+                            findFriendsQuery = it
+                            viewModel.searchFriends(it)
+                        },
+                        placeholder = { Text("Type exact name or @username...") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("profile_find_friends_input")
+                    )
+                    Spacer(Modifier.height(10.dp))
+                }
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().height(340.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -373,7 +742,7 @@ fun ProfileScreen(
                         }
                         1 -> {
                             if (friends.isEmpty()) {
-                                item { Text("No friends added yet. Explore Suggested people to connect!", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                item { Text("No friends added yet. Use Find Friends to search by name or @username!", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             } else {
                                 items(friends, key = { it.friendUid }) { f ->
                                     GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp) {
@@ -434,26 +803,77 @@ fun ProfileScreen(
                             }
                         }
                         else -> {
-                            val suggested = discoverProfiles.filter { !friendUids.contains(it.userId) }
-                            if (suggested.isEmpty()) {
-                                item { Text("No new suggested profiles yet.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                            } else {
-                                items(suggested, key = { it.userId }) { p ->
-                                    val isFollowing = followingUids.contains(p.userId)
+                            // STRICT SEARCH PRIVACY: Zero initial user suggestions when search query is blank
+                            if (findFriendsQuery.trim().removePrefix("@").trim().isEmpty()) {
+                                item {
                                     GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp) {
-                                        Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            UserAvatar(p.displayName, p.avatarData, size = 40.dp, online = p.online)
-                                            Spacer(Modifier.width(10.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(p.displayName, style = MaterialTheme.typography.titleSmall)
-                                                Text("@${p.username}", style = MaterialTheme.typography.labelSmall)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                                            Text(
+                                                "Type a name or @username to search for friends. For privacy, CIRCLE never pre-loads user suggestions.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                when (val s = friendSearchState) {
+                                    is UiState.Loading -> {
+                                        item {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                                horizontalArrangement = Arrangement.Center,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                                Spacer(Modifier.width(8.dp))
+                                                Text("Searching accounts...", style = MaterialTheme.typography.bodySmall)
                                             }
-                                            IconButton(onClick = { viewModel.sendFriendRequest(p) }) {
-                                                Icon(Icons.Default.PersonAdd, contentDescription = "Add Friend", tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
+                                    is UiState.Error -> {
+                                        item { Text(s.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                                    }
+                                    is UiState.Success -> {
+                                        if (s.data.isEmpty()) {
+                                            item { Text("No accounts found matching \"$findFriendsQuery\".", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
+                                        } else {
+                                            items(s.data, key = { it.userId }) { p ->
+                                                val isFriend = friendUids.contains(p.userId)
+                                                val reqPending = outgoingReqUids.contains(p.userId)
+                                                GlassCard(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable { previewUser = p },
+                                                    cornerRadius = 14.dp
+                                                ) {
+                                                    Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                        UserAvatar(p.displayName, p.avatarData, size = 40.dp, online = p.online)
+                                                        Spacer(Modifier.width(10.dp))
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(p.displayName, style = MaterialTheme.typography.titleSmall)
+                                                            Text("@${p.username}", style = MaterialTheme.typography.labelSmall)
+                                                        }
+                                                        if (!isFriend && !reqPending) {
+                                                            IconButton(onClick = { viewModel.sendFriendRequest(p) }) {
+                                                                Icon(Icons.Default.PersonAdd, contentDescription = "Send Friend Request", tint = MaterialTheme.colorScheme.primary)
+                                                            }
+                                                        } else if (reqPending) {
+                                                            RolePill("PENDING")
+                                                        } else {
+                                                            RolePill("FRIENDS")
+                                                        }
+                                                        OutlinedButton(onClick = { previewUser = p }) {
+                                                            Text("Profile", style = MaterialTheme.typography.labelSmall)
+                                                        }
+                                                    }
+                                                }
                                             }
-                                            OutlinedButton(onClick = {
-                                                if (isFollowing) viewModel.unfollowUser(p.userId) else viewModel.followUser(p)
-                                            }) { Text(if (isFollowing) "Following" else "Follow") }
                                         }
                                     }
                                 }
@@ -465,7 +885,7 @@ fun ProfileScreen(
         }
     }
 
-    // ORGANIZED SETTINGS SHEET
+    // ORGANIZED SETTINGS SHEET (Opened from Top-Right Menu)
     if (showSettingsSheet && profile != null) {
         var privAccount by remember(profile) { mutableStateOf(profile.accountPrivate) }
         var showOnline by remember(profile) { mutableStateOf(profile.showOnlineStatus) }
@@ -480,16 +900,16 @@ fun ProfileScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .navigationBarsPadding(),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Text("Settings & Privacy", style = MaterialTheme.typography.headlineMedium)
 
-                // Appearance
                 GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.DarkMode, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Icon(Icons.Default.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.width(8.dp))
                             Text("Appearance & Accessibility", style = MaterialTheme.typography.titleMedium)
                         }
@@ -508,7 +928,6 @@ fun ProfileScreen(
                     }
                 }
 
-                // Privacy Controls
                 GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Privacy Controls", style = MaterialTheme.typography.titleMedium)
@@ -537,7 +956,6 @@ fun ProfileScreen(
                     }
                 }
 
-                // Granular Push Notifications
                 GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
@@ -635,13 +1053,21 @@ fun ProfileScreen(
                     }
                 }
 
-                // Content & Safety
                 GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Content, Security & Safety", style = MaterialTheme.typography.titleMedium)
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(18.dp))
                             Text("Google Identity + Zero-Trust Firestore Active", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("UID: ${profile.userId.take(18)}...", style = MaterialTheme.typography.labelSmall, fontFamily = JetBrainsMonoFamily, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                            IconButton(onClick = {
+                                clipboard.setText(AnnotatedString(profile.userId))
+                                viewModel.showMessage("User UID copied!")
+                            }) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy UID", modifier = Modifier.size(16.dp))
+                            }
                         }
                         Text("Drafts: ${drafts.size} · Hidden Posts: ${hiddenPostIds.size}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (hiddenPostIds.isNotEmpty()) {
@@ -687,7 +1113,6 @@ fun ProfileScreen(
                     }
                 }
 
-                // Account Management
                 GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Account Management", style = MaterialTheme.typography.titleMedium)
@@ -717,75 +1142,70 @@ fun ProfileScreen(
                         HorizontalDivider()
                         val isCheckingUpdate = appUpdateState is AppUpdateState.Checking
                         val availableUpdate = (appUpdateState as? AppUpdateState.UpdateAvailable)?.info
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = "App Version v$APP_VERSION",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (availableUpdate != null) {
                                     Text(
-                                        text = "App Version v$APP_VERSION",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        text = "v${availableUpdate.latestVersionName} available",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold
                                     )
-                                    if (availableUpdate != null) {
-                                        Text(
-                                            text = "v${availableUpdate.latestVersionName} available",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            scope.launch {
-                                                withContext(Dispatchers.IO) {
-                                                    MediaUtils.clearBitmapCache()
-                                                    runCatching {
-                                                        context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
-                                                    }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                MediaUtils.clearBitmapCache()
+                                                runCatching {
+                                                    context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
                                                 }
-                                                viewModel.showMessage("Temporary cache cleared.")
                                             }
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                        modifier = Modifier.testTag("clear_cache_button")
-                                    ) {
-                                        Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            showSettingsSheet = false
-                                            viewModel.checkForUpdatesManually()
-                                        },
-                                        enabled = !isCheckingUpdate,
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                        modifier = Modifier.testTag("check_update_button")
-                                    ) {
-                                        if (isCheckingUpdate) {
-                                            CircularProgressIndicator(
-                                                strokeWidth = 2.dp,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                        } else {
-                                            Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            viewModel.showMessage("Temporary cache cleared.")
                                         }
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            text = if (isCheckingUpdate) "Checking..." else "Check Update",
-                                            style = MaterialTheme.typography.labelMedium
-                                        )
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("clear_cache_button")
+                                ) {
+                                    Icon(Icons.Default.CleaningServices, contentDescription = "Clear cache", modifier = Modifier.size(16.dp))
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        showSettingsSheet = false
+                                        viewModel.checkForUpdatesManually()
+                                    },
+                                    enabled = !isCheckingUpdate,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("check_update_button")
+                                ) {
+                                    if (isCheckingUpdate) {
+                                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                                    } else {
+                                        Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
                                     }
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = if (isCheckingUpdate) "Checking..." else "Check Update",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
                                 }
                             }
                         }
                     }
                 }
 
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(16.dp))
             }
         }
     }
@@ -868,310 +1288,670 @@ fun ProfileScreen(
         return
     }
 
-    val myVideos = remember(mySocialPosts) { mySocialPosts.filter { it.postType == "VIDEO" || it.postType == "SHORT_VIDEO" } }
-    val myPhotos = remember(mySocialPosts) { mySocialPosts.filter { it.postType == "PHOTO" || it.postType == "AI_ART" } }
-    val myShared = remember(mySocialPosts) { mySocialPosts.filter { it.postType == "SHARED" } }
+    val myVideos = remember(mySocialPosts) {
+        mySocialPosts.filter { it.postType == "VIDEO" || it.postType == "SHORT_VIDEO" || !it.videoUrl.isNullOrBlank() }
+    }
+    val hasUpdateAvailable = appUpdateState is AppUpdateState.UpdateAvailable
+    val storyRingBrush = remember {
+        Brush.sweepGradient(
+            listOf(
+                Color(0xFFF58529),
+                Color(0xFFDD2A7B),
+                Color(0xFF8134AF),
+                Color(0xFF515BD4),
+                Color(0xFFF58529)
+            )
+        )
+    }
 
-    Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        // Customizable Cover & Avatar Header
-        Box(modifier = Modifier.fillMaxWidth().height(190.dp)) {
-            ProfileThemeBanner(profile.profileTheme, profile.coverData, Modifier.fillMaxSize())
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.34f)))
-
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Instagram-Style Top Bar: @username + Requests + Menu Drawer Trigger
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Row(
-                modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = { coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.65f)),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Cover", style = MaterialTheme.typography.labelSmall)
-                }
-                IconButton(
-                    onClick = { showSettingsSheet = true },
-                    modifier = Modifier.testTag("open_settings_button")
-                ) {
-                    Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color.White)
-                }
-            }
-
-            Row(
-                modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 16.dp, vertical = 14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(modifier = Modifier.clickable { avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
-                    UserAvatar(
-                        displayName = profile.displayName,
-                        avatarData = profile.avatarData,
-                        size = 74.dp,
-                        online = profile.showOnlineStatus,
-                        profileFrame = profile.profileFrame
+                if (profile.accountPrivate) {
+                    Icon(
+                        Icons.Default.Lock,
+                        contentDescription = "Private account",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(18.dp)
                     )
+                    Spacer(Modifier.width(6.dp))
                 }
-                Spacer(Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(profile.displayName, style = MaterialTheme.typography.headlineMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        RolePill(profile.profileBadge)
+                Text(
+                    text = "@${profile.username}",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Spacer(Modifier.width(8.dp))
+                RolePill(profile.profileBadge)
+                Spacer(Modifier.weight(1f))
+                IconButton(
+                    onClick = {
+                        socialGraphTab = if (incomingRequests.isNotEmpty()) 0 else 4
+                        showSocialGraphSheet = true
+                    },
+                    modifier = Modifier.testTag("friends_sheet_button")
+                ) {
+                    BadgedBox(
+                        badge = {
+                            if (incomingRequests.isNotEmpty()) {
+                                Badge { Text("${incomingRequests.size}") }
+                            }
+                        }
+                    ) {
+                        Icon(Icons.Default.People, contentDescription = "Friends and requests")
                     }
-                    Text("@${profile.username}", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.85f))
+                }
+                IconButton(
+                    onClick = { showProfileMenuSheet = true },
+                    modifier = Modifier.testTag("profile_menu_button")
+                ) {
+                    BadgedBox(
+                        badge = {
+                            if (hasUpdateAvailable) {
+                                Badge(containerColor = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    ) {
+                        Icon(Icons.Default.Menu, contentDescription = "Open profile menu")
+                    }
                 }
             }
         }
 
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            // Super Admin Control Card (Server-Verified Only)
-            if (isSuperAdmin) {
-                Card(
-                    modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenSuperAdmin).testTag("open_super_admin_dashboard"),
-                    shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.cardColors(containerColor = ClassicNavy),
-                    border = BorderStroke(1.dp, Color(0xFFD6B26B))
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+        ) {
+            // Instagram Header: Story-Ring Avatar + Horizontal Stats (Posts | Friends | Communities)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.AdminPanelSettings, contentDescription = null, tint = Color(0xFFD6B26B), modifier = Modifier.size(34.dp))
-                        Spacer(Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("SUPER ADMIN CONTROL", style = MaterialTheme.typography.titleMedium, color = Color(0xFFF6ECDA))
-                            Text("ABU HURAIRA KHAN · Global Users, Communities, Moderation & Audit Log", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.82f))
+                    // Circular Avatar with Story Ring & Edit Badge
+                    Box(
+                        modifier = Modifier
+                            .size(90.dp)
+                            .clickable {
+                                avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }
+                            .testTag("profile_avatar_picker"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(88.dp)
+                                .clip(CircleShape)
+                                .border(width = 3.dp, brush = storyRingBrush, shape = CircleShape)
+                                .padding(4.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surface),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            UserAvatar(
+                                displayName = profile.displayName,
+                                avatarData = profile.avatarData,
+                                size = 76.dp,
+                                online = false,
+                                profileFrame = profile.profileFrame
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary,
+                            border = BorderStroke(2.dp, MaterialTheme.colorScheme.surface),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(26.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Default.CameraAlt,
+                                    contentDescription = "Change profile photo",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
                         }
                     }
-                }
-            }
 
-            // Stats Row (Friends, Followers, Following, Posts, Videos)
-            GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    ProfileStatCell("${friends.size}", "Friends") { socialGraphTab = 1; showSocialGraphSheet = true }
-                    ProfileStatCell("${followers.size}", "Followers") { socialGraphTab = 2; showSocialGraphSheet = true }
-                    ProfileStatCell("${following.size}", "Following") { socialGraphTab = 3; showSocialGraphSheet = true }
-                    ProfileStatCell("${mySocialPosts.size}", "Posts") { selectedContentTab = 0 }
-                    ProfileStatCell("${myVideos.size}", "Videos") { selectedContentTab = 1 }
-                }
-            }
+                    Spacer(Modifier.width(16.dp))
 
-            // Quick Actions: Customize Profile | Friends & Requests | Settings
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(
-                    onClick = { showCustomizeDialog = true },
-                    modifier = Modifier.weight(1f).testTag("edit_profile_button")
-                ) {
-                    Icon(Icons.Default.Palette, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Customize", style = MaterialTheme.typography.labelMedium)
-                }
-                OutlinedButton(
-                    onClick = { socialGraphTab = if (incomingRequests.isNotEmpty()) 0 else 1; showSocialGraphSheet = true },
-                    modifier = Modifier.weight(1f).testTag("friends_sheet_button")
-                ) {
-                    Icon(Icons.Default.People, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        if (incomingRequests.isNotEmpty()) "Requests (${incomingRequests.size})" else "Friends",
-                        style = MaterialTheme.typography.labelMedium
-                    )
-                }
-            }
-
-            // Bio, About & Interests Card
-            GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        RolePill(profile.status)
-                        if (profile.accountPrivate) RolePill("PRIVATE ACCOUNT")
-                        if (profile.deactivated) RolePill("DEACTIVATED")
+                    // Horizontal Stats: Posts | Friends | Communities
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        InstagramStatColumn(
+                            count = "${mySocialPosts.size}",
+                            label = "Posts",
+                            onClick = { selectedGridTab = 0 }
+                        )
+                        InstagramStatColumn(
+                            count = "${friends.size}",
+                            label = "Friends",
+                            onClick = {
+                                socialGraphTab = 1
+                                showSocialGraphSheet = true
+                            }
+                        )
+                        InstagramStatColumn(
+                            count = "${memberships.size}",
+                            label = "Communities",
+                            onClick = { selectedGridTab = 2 }
+                        )
                     }
-                    Text(profile.bio.ifBlank { "Tap Customize to add your bio, theme, frame, and interests." }, style = MaterialTheme.typography.bodyMedium)
+                }
+
+                // Name, Status Pills, Bio & Interests
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = profile.displayName,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (profile.deactivated) RolePill("DEACTIVATED")
+                        if (isSuperAdmin) RolePill("FOUNDER")
+                    }
+                    Text(
+                        text = profile.bio.ifBlank { "Tap Edit Profile to add your bio and interests." },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (profile.bio.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
+                    )
                     if (profile.aboutText.isNotBlank()) {
-                        Text(profile.aboutText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = profile.aboutText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                     if (profile.interests.isNotEmpty()) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Spacer(Modifier.height(2.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             profile.interests.forEach { interest ->
-                                Surface(color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f), shape = RoundedCornerShape(8.dp)) {
-                                    Text(interest, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        text = "#$interest",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
                                 }
                             }
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("UID: ${profile.userId.take(16)}...", style = MaterialTheme.typography.labelSmall, fontFamily = JetBrainsMonoFamily, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                        IconButton(onClick = {
-                            clipboard.setText(AnnotatedString(profile.userId))
-                            viewModel.showMessage("User UID copied!")
-                        }) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = "Copy UID", modifier = Modifier.size(16.dp))
+                }
+
+                // Action Buttons Row: Edit Profile | Share Profile | Find Friends
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilledTonalButton(
+                        onClick = { showCustomizeDialog = true },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f).height(40.dp).testTag("edit_profile_button")
+                    ) {
+                        Text("Edit Profile", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            val shareText = "Connect with ${profile.displayName} (@${profile.username}) on CIRCLE — Private Communities!"
+                            clipboard.setText(AnnotatedString("@${profile.username}"))
+                            runCatching {
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "CIRCLE Profile")
+                                    putExtra(Intent.EXTRA_TEXT, shareText)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "Share Profile"))
+                            }.onFailure {
+                                viewModel.showMessage("Copied @${profile.username} to clipboard!")
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f).height(40.dp).testTag("share_profile_button")
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Share Profile", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                socialGraphTab = 4
+                                showSocialGraphSheet = true
+                            }
+                            .testTag("profile_find_friends_quick_btn")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Default.PersonAdd,
+                                contentDescription = "Find friends",
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
                     }
                 }
             }
 
-            // 5 Content Tabs: Posts | Videos | Photos | Shared | Communities
-            GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
-                Column(modifier = Modifier.padding(bottom = 14.dp)) {
-                    ScrollableTabRow(selectedTabIndex = selectedContentTab, edgePadding = 8.dp, containerColor = Color.Transparent) {
-                        Tab(selected = selectedContentTab == 0, onClick = { selectedContentTab = 0 }, text = { Text("Posts (${mySocialPosts.size})") })
-                        Tab(selected = selectedContentTab == 1, onClick = { selectedContentTab = 1 }, text = { Text("Videos (${myVideos.size})") })
-                        Tab(selected = selectedContentTab == 2, onClick = { selectedContentTab = 2 }, text = { Text("Photos (${myPhotos.size})") })
-                        Tab(selected = selectedContentTab == 3, onClick = { selectedContentTab = 3 }, text = { Text("Shared (${myShared.size})") })
-                        Tab(selected = selectedContentTab == 4, onClick = { selectedContentTab = 4 }, text = { Text("Communities (${memberships.size})") })
-                    }
-                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        when (selectedContentTab) {
-                            0 -> ProfilePostSummaryList(mySocialPosts, "No posts yet. Tap + to share your first post!")
-                            1 -> ProfilePostSummaryList(myVideos, "No videos uploaded yet.")
-                            2 -> ProfilePostSummaryList(myPhotos, "No photos or AI art yet.")
-                            3 -> ProfilePostSummaryList(myShared, "No shared posts yet.")
-                            else -> {
-                                if (memberships.isEmpty()) {
-                                    Text("You haven't joined any communities yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                } else {
-                                    memberships.forEach { m ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().clickable { onOpenCommunity(m.communityId) }.padding(vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+            // Instagram-Style Icon TabRow: Grid (Posts) | Reels/Videos | Communities | Saved
+            TabRow(
+                selectedTabIndex = selectedGridTab,
+                containerColor = MaterialTheme.colorScheme.surface
+            ) {
+                Tab(
+                    selected = selectedGridTab == 0,
+                    onClick = { selectedGridTab = 0 },
+                    icon = { Icon(Icons.Default.GridOn, contentDescription = "Posts grid") },
+                    modifier = Modifier.testTag("profile_tab_grid")
+                )
+                Tab(
+                    selected = selectedGridTab == 1,
+                    onClick = { selectedGridTab = 1 },
+                    icon = { Icon(Icons.Default.PlayCircleOutline, contentDescription = "Videos grid") },
+                    modifier = Modifier.testTag("profile_tab_videos")
+                )
+                Tab(
+                    selected = selectedGridTab == 2,
+                    onClick = { selectedGridTab = 2 },
+                    icon = { Icon(Icons.Default.Groups, contentDescription = "Communities") },
+                    modifier = Modifier.testTag("profile_tab_communities")
+                )
+                Tab(
+                    selected = selectedGridTab == 3,
+                    onClick = { selectedGridTab = 3 },
+                    icon = { Icon(Icons.Default.BookmarkBorder, contentDescription = "Saved items") },
+                    modifier = Modifier.testTag("profile_tab_saved")
+                )
+            }
+
+            // Tab Content
+            when (selectedGridTab) {
+                0 -> InstagramMediaGrid(
+                    posts = mySocialPosts,
+                    emptyTitle = "No Posts Yet",
+                    emptySubtitle = "Share photos, videos, or thoughts from the Create tab to build your profile grid.",
+                    onSelectPost = { selectedPostPreview = it }
+                )
+                1 -> InstagramMediaGrid(
+                    posts = myVideos,
+                    emptyTitle = "No Videos Yet",
+                    emptySubtitle = "Record or upload cloud videos & reels from Create Studio.",
+                    onSelectPost = { selectedPostPreview = it }
+                )
+                2 -> {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (memberships.isEmpty()) {
+                            Text(
+                                "You haven't joined any communities yet.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 24.dp)
+                            )
+                        } else {
+                            memberships.forEach { m ->
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onOpenCommunity(m.communityId) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            modifier = Modifier.size(40.dp)
                                         ) {
-                                            Text(m.communityName, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                                            RolePill(m.role)
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(Icons.Default.Groups, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                                            }
+                                        }
+                                        Spacer(Modifier.width(12.dp))
+                                        Text(
+                                            m.communityName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        RolePill(m.role)
+                                        Spacer(Modifier.width(4.dp))
+                                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Saved & Collections (${savedPosts.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            IconButton(onClick = { showCreateCollectionDialog = true }) {
+                                Icon(Icons.Default.CreateNewFolder, contentDescription = "New collection")
+                            }
+                        }
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(selected = selectedCollectionId == null, onClick = { selectedCollectionId = null }, label = { Text("All Saved") })
+                            collections.forEach { col ->
+                                FilterChip(
+                                    selected = selectedCollectionId == col.id,
+                                    onClick = { selectedCollectionId = col.id },
+                                    leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                                    label = { Text(col.name) }
+                                )
+                            }
+                        }
+                        val displayedSaved = if (selectedCollectionId == null) savedPosts
+                        else savedPosts.filter { it.collectionId == selectedCollectionId }
+                        if (displayedSaved.isEmpty()) {
+                            Text("No saved items in this folder yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            displayedSaved.forEach { sp ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { if (sp.communityId.isNotBlank()) onOpenCommunity(sp.communityId) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("${sp.authorName} · ${sp.communityName}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                            Text(sp.caption.ifBlank { sp.postType }, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        if (collections.isNotEmpty() && sp.collectionId != collections.first().id) {
+                                            TextButton(onClick = { viewModel.moveSavedToCollection(sp.id, collections.first().id) }) {
+                                                Text("File", style = MaterialTheme.typography.labelSmall)
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
+                        if (selectedCollectionId != null) {
+                            TextButton(onClick = {
+                                viewModel.deleteCollection(selectedCollectionId!!)
+                                selectedCollectionId = null
+                            }) {
+                                Text("Delete Selected Collection", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
                     }
                 }
             }
 
-            // Saved Content & Collections
-            GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Bookmark, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Saved & Collections (${savedPosts.size})", style = MaterialTheme.typography.titleMedium)
-                        }
-                        IconButton(onClick = { showCreateCollectionDialog = true }) {
-                            Icon(Icons.Default.CreateNewFolder, contentDescription = "New collection")
-                        }
-                    }
+            Spacer(Modifier.height(24.dp))
+            Text(
+                text = "CIRCLE · v$APP_VERSION · Created by ABU HURAIRA KHAN",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+            )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
 
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = selectedCollectionId == null, onClick = { selectedCollectionId = null }, label = { Text("All Saved") })
-                        collections.forEach { col ->
-                            FilterChip(
-                                selected = selectedCollectionId == col.id,
-                                onClick = { selectedCollectionId = col.id },
-                                leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(14.dp)) },
-                                label = { Text(col.name) }
+@Composable
+private fun InstagramStatColumn(
+    count: String,
+    label: String,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = count,
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun InstagramMediaGrid(
+    posts: List<SocialPost>,
+    emptyTitle: String,
+    emptySubtitle: String,
+    onSelectPost: (SocialPost) -> Unit
+) {
+    if (posts.isEmpty()) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 42.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                Icons.Default.GridOn,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                modifier = Modifier.size(40.dp)
+            )
+            Text(emptyTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                emptySubtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+        }
+        return
+    }
+
+    val rows = remember(posts) { posts.chunked(3) }
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        rows.forEach { rowPosts ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                rowPosts.forEach { post ->
+                    val isVideo = post.postType == "VIDEO" || post.postType == "SHORT_VIDEO" || !post.videoUrl.isNullOrBlank()
+                    val hasImage = !post.mediaData.isNullOrBlank()
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .aspectRatio(1f)
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable { onSelectPost(post) }
+                    ) {
+                        if (hasImage) {
+                            CircleMediaImage(
+                                source = post.mediaData,
+                                contentDescription = post.caption.ifBlank { "Profile post" },
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
                             )
-                        }
-                    }
-
-                    val displayedSaved = if (selectedCollectionId == null) savedPosts
-                    else savedPosts.filter { it.collectionId == selectedCollectionId }
-
-                    if (displayedSaved.isEmpty()) {
-                        Text("No saved items in this folder yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
-                        displayedSaved.take(8).forEach { sp ->
-                            Row(
+                        } else {
+                            // Stylized text / poll / file tile for non-image posts
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { if (sp.communityId.isNotBlank()) onOpenCommunity(sp.communityId) }
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.linearGradient(
+                                            listOf(
+                                                MaterialTheme.colorScheme.primaryContainer,
+                                                MaterialTheme.colorScheme.secondaryContainer
+                                            )
+                                        )
+                                    )
+                                    .padding(8.dp),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("${sp.authorName} · ${sp.communityName}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                    Text(sp.caption.ifBlank { sp.postType }, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    when {
+                                        post.postType == "POLL" -> Icon(Icons.Default.Poll, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                        !post.fileUrl.isNullOrBlank() -> Icon(Icons.Default.Description, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                    }
+                                    Text(
+                                        text = post.caption.ifBlank { post.pollQuestion ?: post.mediaFileName ?: post.postType },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center
+                                    )
                                 }
-                                if (collections.isNotEmpty() && sp.collectionId != collections.first().id) {
-                                    TextButton(onClick = { viewModel.moveSavedToCollection(sp.id, collections.first().id) }) {
-                                        Text("File", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        if (isVideo) {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier.align(Alignment.TopEnd).padding(5.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = "Video", tint = Color.White, modifier = Modifier.size(13.dp))
+                                    if (post.videoDurationSec > 0L) {
+                                        Text(
+                                            text = formatDuration(post.videoDurationSec),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White
+                                        )
                                     }
                                 }
                             }
                         }
                     }
-                    if (selectedCollectionId != null) {
-                        TextButton(onClick = {
-                            viewModel.deleteCollection(selectedCollectionId!!)
-                            selectedCollectionId = null
-                        }) {
-                            Text("Delete Selected Collection", color = MaterialTheme.colorScheme.error)
-                        }
-                    }
+                }
+                repeat(3 - rowPosts.size) {
+                    Spacer(Modifier.weight(1f).aspectRatio(1f))
                 }
             }
-
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "CIRCLE V2 · Created by ABU HURAIRA KHAN",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.align(Alignment.CenterHorizontally)
-            )
-            Spacer(Modifier.height(14.dp))
         }
     }
 }
 
 @Composable
-private fun ProfileStatCell(value: String, label: String, onClick: () -> Unit) {
-    Column(
+private fun ProfileMenuRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    highlight: Boolean = false,
+    isDestructive: Boolean = false,
+    testTagName: String? = null,
+    onClick: () -> Unit
+) {
+    val contentTint = when {
+        isDestructive -> MaterialTheme.colorScheme.error
+        highlight -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .padding(horizontal = 8.dp, vertical = 10.dp)
+            .let { if (testTagName != null) it.testTag(testTagName) else it },
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-@Composable
-private fun ProfilePostSummaryList(posts: List<com.example.data.model.SocialPost>, emptyMsg: String) {
-    if (posts.isEmpty()) {
-        Text(emptyMsg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    } else {
-        posts.take(8).forEach { p ->
-            val bmp = rememberBase64Bitmap(p.mediaData)
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = "Post thumbnail",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp))
-                        )
-                        Spacer(Modifier.width(10.dp))
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            RolePill(p.postType)
-                            RolePill(p.audience)
-                        }
-                        Spacer(Modifier.height(3.dp))
-                        Text(p.caption.ifBlank { p.pollQuestion ?: "Media" }, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = contentTint,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = contentTint
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (highlight) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
+        Icon(
+            Icons.Default.ChevronRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp)
+        )
     }
 }
 

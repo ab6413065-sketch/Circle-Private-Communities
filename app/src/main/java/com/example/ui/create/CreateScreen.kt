@@ -1,9 +1,9 @@
 package com.example.ui.create
 
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -26,24 +26,32 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoStories
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Drafts
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.PostAdd
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -53,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +82,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.CameraCaptureHelper
+import com.example.core.CloudStorageUploader
 import com.example.core.CryptoUtils
 import com.example.core.MediaUtils
 import com.example.data.model.AiAspectRatio
@@ -84,10 +95,14 @@ import com.example.data.model.CoverPresets
 import com.example.data.model.ImageGenUiState
 import com.example.data.model.PostDraft
 import com.example.data.model.UiState
+import com.example.data.model.UserMembership
 import com.example.ui.components.CircleErrorCard
+import com.example.ui.components.CircleInlineVideoPlayer
+import com.example.ui.components.CircleMediaImage
+import com.example.ui.components.FileAttachmentCard
 import com.example.ui.components.GlassCard
+import com.example.ui.components.NativeVideoPlayerDialog
 import com.example.ui.components.formatDuration
-import com.example.ui.components.rememberBase64Bitmap
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.viewmodel.CircleViewModel
 import kotlinx.coroutines.launch
@@ -99,10 +114,10 @@ private data class CreationMenuOption(
 )
 
 private val CreationOptions = listOf(
-    CreationMenuOption(0, "Post / Photo", Icons.Default.PostAdd),
-    CreationMenuOption(1, "Short Video", Icons.Default.VideoLibrary),
+    CreationMenuOption(0, "Post", Icons.Default.PostAdd),
+    CreationMenuOption(1, "Video / Reel", Icons.Default.VideoLibrary),
+    CreationMenuOption(5, "Story", Icons.Default.AutoStories),
     CreationMenuOption(2, "Poll", Icons.Default.Poll),
-    CreationMenuOption(5, "Story (24h)", Icons.Default.AutoStories),
     CreationMenuOption(3, "AI Studio", Icons.Default.AutoAwesome),
     CreationMenuOption(4, "Community", Icons.Default.Groups)
 )
@@ -132,39 +147,45 @@ fun CreateScreen(
     var mode by remember(initialMode) { mutableIntStateOf(initialMode) }
     var showDraftsDialog by remember { mutableStateOf(false) }
 
-    // Destination: Social Feed vs Community
+    // Unified Audience / Destination: Social Feed (PUBLIC / FRIENDS / PRIVATE) OR Specific Community
     var publishToCommunity by remember { mutableStateOf(false) }
     var selectedCommunityId by remember(memberships) { mutableStateOf(memberships.firstOrNull()?.communityId ?: "") }
-    var audience by remember { mutableStateOf("PUBLIC") } // PUBLIC, FRIENDS, PRIVATE
+    var audience by remember { mutableStateOf("PUBLIC") }
     var commentsEnabled by remember { mutableStateOf(true) }
 
-    // Post / Photo fields
+    // Post / Photo / File fields (100% Cloud HTTPS URLs)
     var postCaption by remember { mutableStateOf("") }
     var postTagsText by remember { mutableStateOf("") }
     var postLocation by remember { mutableStateOf("") }
     var isAnnouncement by remember { mutableStateOf(false) }
-    var pickedPhotoBase64 by remember { mutableStateOf<String?>(null) }
+    var pickedPhotoUrl by remember { mutableStateOf<String?>(null) }
     var pickedPhotoSizeKb by remember { mutableStateOf(0L) }
+    var pickedFileUrl by remember { mutableStateOf<String?>(null) }
+    var pickedFileName by remember { mutableStateOf<String?>(null) }
+    var pickedFileSizeKb by remember { mutableStateOf(0L) }
     var isProcessingMedia by remember { mutableStateOf(false) }
+    var uploadProgress by remember { mutableFloatStateOf(0f) }
+    var uploadStatusLabel by remember { mutableStateOf<String?>(null) }
 
-    // Video fields
+    // Video / Reel fields (100% Cloud HTTPS URLs)
     var videoCaption by remember { mutableStateOf("") }
     var videoStreamUrl by remember { mutableStateOf("") }
-    var videoThumbBase64 by remember { mutableStateOf<String?>(null) }
+    var videoThumbUrl by remember { mutableStateOf<String?>(null) }
     var videoDurationSec by remember { mutableStateOf(0L) }
     var videoSizeKb by remember { mutableStateOf(0L) }
     var videoStatusInfo by remember { mutableStateOf<String?>(null) }
     var isShortVerticalVideo by remember { mutableStateOf(true) }
+    var showFullscreenVideoPreview by remember { mutableStateOf(false) }
 
     // Poll fields
     var pollQuestion by remember { mutableStateOf("") }
     val pollOptions = remember { mutableStateListOf("", "") }
     var pollExpireHours by remember { mutableStateOf("24") }
 
-    // Story fields
+    // Story fields (100% Cloud HTTPS URLs)
     var storyCaption by remember { mutableStateOf("") }
     var storyAudience by remember { mutableStateOf("PUBLIC") }
-    var storyPhotoBase64 by remember { mutableStateOf<String?>(null) }
+    var storyPhotoUrl by remember { mutableStateOf<String?>(null) }
     var storyVideoUrl by remember { mutableStateOf<String?>(null) }
     var storyVideoStatus by remember { mutableStateOf<String?>(null) }
 
@@ -178,57 +199,155 @@ fun CreateScreen(
     var commCategory by remember { mutableStateOf(CommunityCategories.first()) }
     var commRules by remember { mutableStateOf("1. Respect every member's privacy.\n2. Keep discussions constructive and authentic.") }
     var commCoverPreset by remember { mutableStateOf(CoverPresets.first()) }
-    var commCoverBase64 by remember { mutableStateOf<String?>(null) }
+    var commCoverUrl by remember { mutableStateOf<String?>(null) }
     var commVisibility by remember { mutableStateOf("PRIVATE") }
     var commApprovalRequired by remember { mutableStateOf(false) }
+    var commAdminOnlyMode by remember { mutableStateOf(false) }
+    var commAllowMembersToAdd by remember { mutableStateOf(true) }
     var commMaxUses by remember { mutableStateOf("0") }
     var commExpireDays by remember { mutableStateOf("") }
     var createdSecretModal by remember { mutableStateOf<Pair<String, CommunitySecret>?>(null) }
 
-    val postPhotoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            scope.launch {
-                isProcessingMedia = true
-                val compressed = MediaUtils.compressUriToBase64(context, uri)
-                isProcessingMedia = false
-                if (compressed != null) {
-                    if (mode == 5) {
-                        storyPhotoBase64 = compressed.base64
-                        storyVideoUrl = null
-                        storyVideoStatus = null
-                    } else {
-                        pickedPhotoBase64 = compressed.base64
-                        pickedPhotoSizeKb = compressed.sizeKb.toLong()
-                    }
+    // Live Camera Capture pending FileProvider URIs
+    var pendingCameraPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraVideoUri by remember { mutableStateOf<Uri?>(null) }
+
+    fun handlePickedPhotoUri(uri: Uri) {
+        scope.launch {
+            isProcessingMedia = true
+            uploadProgress = 0.08f
+            uploadStatusLabel = "Uploading photo to cloud..."
+            val folder = if (mode == 5) "stories/${viewModel.currentUserId}/photos"
+            else "social/${viewModel.currentUserId}/photos"
+            val result = CloudStorageUploader.uploadImageUri(
+                context = context,
+                uri = uri,
+                folderPath = folder,
+                onProgress = { uploadProgress = it }
+            )
+            isProcessingMedia = false
+            uploadStatusLabel = null
+            result.onSuccess { uploaded ->
+                if (mode == 5) {
+                    storyPhotoUrl = uploaded.downloadUrl
+                    storyVideoUrl = null
+                    storyVideoStatus = "Cloud photo ready (${uploaded.sizeKb} KB)"
                 } else {
-                    viewModel.showMessage("Could not process image. Please try another photo.")
+                    pickedPhotoUrl = uploaded.downloadUrl
+                    pickedPhotoSizeKb = uploaded.sizeKb
                 }
+            }.onFailure { err ->
+                viewModel.showMessage(err.localizedMessage ?: "Cloud photo upload failed.")
             }
         }
     }
 
+    fun handlePickedVideoUri(uri: Uri) {
+        scope.launch {
+            isProcessingMedia = true
+            uploadProgress = 0.05f
+            uploadStatusLabel = "Preparing video for cloud upload..."
+            val metaResult = MediaUtils.validateAndExtractVideoMeta(context, uri)
+            metaResult.onSuccess { meta ->
+                uploadStatusLabel = "Uploading video to Firebase Cloud Storage..."
+                val folder = if (mode == 5) "stories/${viewModel.currentUserId}/videos"
+                else "social/${viewModel.currentUserId}/videos"
+                val uploadResult = CloudStorageUploader.uploadVideoUri(
+                    context = context,
+                    sourceUri = Uri.parse(meta.uriString),
+                    folderPath = folder,
+                    durationSec = meta.durationSec,
+                    thumbnailBase64 = meta.thumbnailBase64,
+                    onProgress = { uploadProgress = it }
+                )
+                isProcessingMedia = false
+                uploadStatusLabel = null
+                uploadResult.onSuccess { cloud ->
+                    if (mode == 5) {
+                        storyPhotoUrl = cloud.thumbnailDownloadUrl ?: meta.thumbnailBase64
+                        storyVideoUrl = cloud.videoDownloadUrl
+                        storyVideoStatus = "Cloud video ready: ${formatDuration(cloud.durationSec)} · ${cloud.sizeKb} KB"
+                    } else {
+                        videoThumbUrl = cloud.thumbnailDownloadUrl ?: meta.thumbnailBase64
+                        videoDurationSec = cloud.durationSec
+                        videoSizeKb = cloud.sizeKb
+                        videoStreamUrl = cloud.videoDownloadUrl
+                        videoStatusInfo = "Cloud video ready for all devices: ${formatDuration(cloud.durationSec)} · ${cloud.sizeKb} KB"
+                    }
+                }.onFailure { err ->
+                    val msg = err.localizedMessage ?: "Cloud video upload failed."
+                    if (mode == 5) storyVideoStatus = msg else videoStatusInfo = msg
+                    viewModel.showMessage(msg)
+                }
+            }.onFailure { err ->
+                isProcessingMedia = false
+                uploadStatusLabel = null
+                val msg = err.localizedMessage ?: "Invalid video file."
+                if (mode == 5) storyVideoStatus = msg else videoStatusInfo = msg
+                viewModel.showMessage(msg)
+            }
+        }
+    }
+
+    val postPhotoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) handlePickedPhotoUri(uri)
+    }
+
     val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) handlePickedVideoUri(uri)
+    }
+
+    val cameraPhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
+        val uri = pendingCameraPhotoUri
+        pendingCameraPhotoUri = null
+        if (saved && uri != null) handlePickedPhotoUri(uri)
+    }
+
+    val cameraVideoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { saved ->
+        val uri = pendingCameraVideoUri
+        pendingCameraVideoUri = null
+        if (saved && uri != null) handlePickedVideoUri(uri)
+    }
+
+    fun launchLiveCameraPhoto() {
+        CameraCaptureHelper.createPhotoUri(context)
+            .onSuccess { uri ->
+                pendingCameraPhotoUri = uri
+                cameraPhotoLauncher.launch(uri)
+            }
+            .onFailure { viewModel.showMessage("Unable to open camera on this device.") }
+    }
+
+    fun launchLiveCameraVideo() {
+        CameraCaptureHelper.createVideoUri(context)
+            .onSuccess { uri ->
+                pendingCameraVideoUri = uri
+                cameraVideoLauncher.launch(uri)
+            }
+            .onFailure { viewModel.showMessage("Unable to open video camera on this device.") }
+    }
+
+    val postFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
                 isProcessingMedia = true
-                val result = MediaUtils.validateAndExtractVideoMeta(context, uri)
+                uploadProgress = 0.08f
+                uploadStatusLabel = "Uploading file attachment to cloud..."
+                val result = CloudStorageUploader.uploadFileUri(
+                    context = context,
+                    uri = uri,
+                    folderPath = "social/${viewModel.currentUserId}/files",
+                    onProgress = { uploadProgress = it }
+                )
                 isProcessingMedia = false
-                result.onSuccess { meta ->
-                    if (mode == 5) {
-                        storyPhotoBase64 = meta.thumbnailBase64
-                        storyVideoUrl = meta.uriString
-                        storyVideoStatus = "Video ready: ${formatDuration(meta.durationSec)} · ${meta.sizeKb} KB"
-                    } else {
-                        videoThumbBase64 = meta.thumbnailBase64
-                        videoDurationSec = meta.durationSec
-                        videoSizeKb = meta.sizeKb
-                        videoStreamUrl = meta.uriString
-                        videoStatusInfo = "Saved & validated: ${formatDuration(meta.durationSec)} · ${meta.sizeKb} KB"
-                    }
+                uploadStatusLabel = null
+                result.onSuccess { uploaded ->
+                    pickedFileUrl = uploaded.downloadUrl
+                    pickedFileName = uploaded.fileName
+                    pickedFileSizeKb = uploaded.sizeKb
+                    viewModel.showMessage("File uploaded: ${uploaded.fileName}")
                 }.onFailure { err ->
-                    val msg = err.localizedMessage ?: "Invalid video file."
-                    if (mode == 5) storyVideoStatus = msg else videoStatusInfo = msg
-                    viewModel.showMessage(msg)
+                    viewModel.showMessage(err.localizedMessage ?: "File upload failed.")
                 }
             }
         }
@@ -237,10 +356,31 @@ fun CreateScreen(
     val coverPhotoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             scope.launch {
-                val compressed = MediaUtils.compressUriToBase64(context, uri, maxDimension = 1080)
-                if (compressed != null) commCoverBase64 = compressed.base64
+                isProcessingMedia = true
+                uploadProgress = 0.1f
+                uploadStatusLabel = "Uploading cover photo..."
+                val res = CloudStorageUploader.uploadImageUri(
+                    context = context,
+                    uri = uri,
+                    folderPath = "users/${viewModel.currentUserId}/covers",
+                    maxDimension = 1200,
+                    onProgress = { uploadProgress = it }
+                )
+                isProcessingMedia = false
+                uploadStatusLabel = null
+                res.onSuccess { commCoverUrl = it.downloadUrl }
+                    .onFailure { viewModel.showMessage(it.localizedMessage ?: "Cover upload failed.") }
             }
         }
+    }
+
+    if (showFullscreenVideoPreview && videoStreamUrl.isNotBlank()) {
+        NativeVideoPlayerDialog(
+            videoUrl = videoStreamUrl,
+            thumbnailBase64 = videoThumbUrl,
+            caption = videoCaption,
+            onDismiss = { showFullscreenVideoPreview = false }
+        )
     }
 
     if (showDraftsDialog) {
@@ -249,7 +389,7 @@ fun CreateScreen(
             title = { Text("Saved Drafts (${drafts.size})") },
             text = {
                 if (drafts.isEmpty()) {
-                    Text("No saved drafts yet. Tap 'Save Draft' while writing to keep your work.", style = MaterialTheme.typography.bodySmall)
+                    Text("No saved drafts yet. Tap 'Draft' while writing to keep your work.", style = MaterialTheme.typography.bodySmall)
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         drafts.take(6).forEach { draft ->
@@ -347,18 +487,24 @@ fun CreateScreen(
         )
     }
 
+    val activeMembership = memberships.firstOrNull { it.communityId == selectedCommunityId } ?: memberships.firstOrNull()
+
     Column(modifier = Modifier.fillMaxSize()) {
-        // Creation Action Menu Header
-        Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f), tonalElevation = 2.dp) {
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+        // Clean Studio Header & Mode Tabs
+        Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column {
-                        Text("Create Studio", style = MaterialTheme.typography.headlineLarge)
-                        Text("Posts, Short Videos, Polls, Stories, AI Art & Communities", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Create Studio", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Capture live camera media or upload from gallery",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                     OutlinedButton(onClick = { showDraftsDialog = true }, modifier = Modifier.testTag("open_drafts_button")) {
                         Icon(Icons.Default.Drafts, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -392,42 +538,92 @@ fun CreateScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             when (mode) {
-                // 0: PERSONAL / PUBLIC / COMMUNITY POST + PHOTO
+                // 0: POST WITH LIVE CAMERA, GALLERY & ONE-TAP AUDIENCE SELECTOR
                 0 -> {
                     GlassCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("Publish Destination", style = MaterialTheme.typography.titleSmall)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(
-                                    selected = !publishToCommunity,
-                                    onClick = { publishToCommunity = false },
-                                    label = { Text("Social Feed") }
-                                )
-                                FilterChip(
-                                    selected = publishToCommunity,
-                                    onClick = { publishToCommunity = true },
-                                    label = { Text("Community (${memberships.size})") }
-                                )
+                            OneTapAudienceSelector(
+                                publishToCommunity = publishToCommunity,
+                                audience = audience,
+                                selectedCommunityId = selectedCommunityId,
+                                memberships = memberships,
+                                includePrivateOption = true,
+                                onSelectSocial = { aud ->
+                                    publishToCommunity = false
+                                    audience = aud
+                                },
+                                onSelectCommunity = { commId ->
+                                    publishToCommunity = true
+                                    selectedCommunityId = commId
+                                }
+                            )
+
+                            // Prominent Gallery & Camera Action Row
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilledTonalButton(
+                                    onClick = { launchLiveCameraPhoto() },
+                                    enabled = !isProcessingMedia,
+                                    modifier = Modifier.weight(1f).testTag("create_post_camera_button")
+                                ) {
+                                    Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Camera", style = MaterialTheme.typography.labelLarge)
+                                }
+                                FilledTonalButton(
+                                    onClick = { postPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                    enabled = !isProcessingMedia,
+                                    modifier = Modifier.weight(1f).testTag("pick_post_photo_button")
+                                ) {
+                                    Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Gallery", style = MaterialTheme.typography.labelLarge)
+                                }
+                                OutlinedButton(
+                                    onClick = { postFilePicker.launch(arrayOf("*/*")) },
+                                    enabled = !isProcessingMedia,
+                                    modifier = Modifier.testTag("pick_post_file_button")
+                                ) {
+                                    Icon(Icons.Default.AttachFile, contentDescription = "Attach file", modifier = Modifier.size(18.dp))
+                                }
                             }
 
-                            if (!publishToCommunity) {
-                                Text("Audience", style = MaterialTheme.typography.titleSmall)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf("PUBLIC" to "Public", "FRIENDS" to "Friends Only", "PRIVATE" to "Only Me").forEach { (key, label) ->
-                                        FilterChip(selected = audience == key, onClick = { audience = key }, label = { Text(label) })
+                            if (isProcessingMedia) {
+                                UploadProgressCard(uploadStatusLabel ?: "Uploading media to cloud...", uploadProgress)
+                            }
+
+                            if (!pickedPhotoUrl.isNullOrBlank()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    CircleMediaImage(
+                                        source = pickedPhotoUrl,
+                                        contentDescription = "Selected photo preview",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(14.dp))
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("Cloud photo ready ($pickedPhotoSizeKb KB)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                                        TextButton(onClick = { pickedPhotoUrl = null; pickedPhotoSizeKb = 0L }) {
+                                            Text("Remove")
+                                        }
                                     }
                                 }
-                            } else if (memberships.isEmpty()) {
-                                Text("Join or create a community first to publish community posts.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
-                            } else {
-                                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    memberships.forEach { m ->
-                                        FilterChip(
-                                            selected = selectedCommunityId == m.communityId,
-                                            onClick = { selectedCommunityId = m.communityId },
-                                            label = { Text(m.communityName) }
-                                        )
-                                    }
+                            }
+
+                            if (!pickedFileUrl.isNullOrBlank()) {
+                                FileAttachmentCard(
+                                    fileUrl = pickedFileUrl!!,
+                                    fileName = pickedFileName,
+                                    fileSizeKb = pickedFileSizeKb,
+                                    onError = { viewModel.showMessage(it) }
+                                )
+                                TextButton(onClick = { pickedFileUrl = null; pickedFileName = null; pickedFileSizeKb = 0L }) {
+                                    Text("Remove Attached File")
                                 }
                             }
 
@@ -435,8 +631,9 @@ fun CreateScreen(
                                 value = postCaption,
                                 onValueChange = { postCaption = it.take(2500) },
                                 label = { Text("What's on your mind?") },
-                                placeholder = { Text("Write a post, story, or photo caption...") },
-                                minLines = 4,
+                                placeholder = { Text("Write a caption, update, or photo story...") },
+                                minLines = 3,
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth().testTag("post_caption_input")
                             )
 
@@ -444,9 +641,10 @@ fun CreateScreen(
                                 OutlinedTextField(
                                     value = postTagsText,
                                     onValueChange = { postTagsText = it.take(160) },
-                                    label = { Text("Tags (comma separated)") },
+                                    label = { Text("Tags") },
                                     placeholder = { Text("design, travel") },
                                     singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.weight(1f)
                                 )
                                 OutlinedTextField(
@@ -455,45 +653,8 @@ fun CreateScreen(
                                     label = { Text("Location") },
                                     placeholder = { Text("Optional") },
                                     singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.weight(1f)
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                OutlinedButton(
-                                    onClick = { postPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                                    modifier = Modifier.testTag("pick_post_photo_button")
-                                ) {
-                                    Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(if (pickedPhotoBase64 != null) "Change Photo" else "Upload Photo")
-                                }
-                                if (pickedPhotoBase64 != null) {
-                                    TextButton(onClick = { pickedPhotoBase64 = null; pickedPhotoSizeKb = 0L }) {
-                                        Text("Remove ($pickedPhotoSizeKb KB)")
-                                    }
-                                }
-                            }
-
-                            if (isProcessingMedia) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Optimizing media...", style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
-
-                            val previewBmp = rememberBase64Bitmap(pickedPhotoBase64)
-                            if (previewBmp != null) {
-                                Image(
-                                    bitmap = previewBmp.asImageBitmap(),
-                                    contentDescription = "Selected photo preview",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxWidth().height(210.dp).clip(RoundedCornerShape(14.dp))
                                 )
                             }
 
@@ -506,7 +667,6 @@ fun CreateScreen(
                                 Switch(checked = commentsEnabled, onCheckedChange = { commentsEnabled = it })
                             }
 
-                            val activeMembership = memberships.firstOrNull { it.communityId == selectedCommunityId } ?: memberships.firstOrNull()
                             val isAdmin = publishToCommunity && activeMembership != null &&
                                 activeMembership.role in listOf("OWNER", "ADMIN", "CO_ADMIN", "MODERATOR")
                             if (isAdmin) {
@@ -531,7 +691,11 @@ fun CreateScreen(
                                     onClick = {
                                         viewModel.saveDraft(
                                             PostDraft(
-                                                postType = if (pickedPhotoBase64 != null) "PHOTO" else "TEXT",
+                                                postType = when {
+                                                    pickedPhotoUrl != null -> "PHOTO"
+                                                    pickedFileUrl != null -> "FILE"
+                                                    else -> "TEXT"
+                                                },
                                                 audience = audience,
                                                 caption = postCaption,
                                                 tagsText = postTagsText,
@@ -549,10 +713,12 @@ fun CreateScreen(
                                 }
                                 Button(
                                     onClick = {
+                                        val finalSizeKb = if (pickedPhotoSizeKb > 0L) pickedPhotoSizeKb else pickedFileSizeKb
                                         if (publishToCommunity && activeMembership != null) {
                                             val postType = when {
                                                 isAnnouncement && isAdmin -> "ANNOUNCEMENT"
-                                                pickedPhotoBase64 != null -> "PHOTO"
+                                                pickedPhotoUrl != null -> "PHOTO"
+                                                pickedFileUrl != null -> "FILE"
                                                 else -> "TEXT"
                                             }
                                             viewModel.publishPost(
@@ -560,93 +726,143 @@ fun CreateScreen(
                                                 communityName = activeMembership.communityName,
                                                 caption = postCaption,
                                                 postType = postType,
-                                                mediaData = pickedPhotoBase64,
-                                                mediaSizeKb = pickedPhotoSizeKb,
+                                                mediaData = pickedPhotoUrl,
+                                                fileUrl = pickedFileUrl,
+                                                mediaFileName = pickedFileName,
+                                                mediaSizeKb = finalSizeKb,
                                                 tags = parsedTags,
                                                 location = postLocation,
                                                 commentsEnabled = commentsEnabled,
                                                 pinned = isAnnouncement && isAdmin,
                                                 onPublished = {
-                                                    postCaption = ""; postTagsText = ""; postLocation = ""; pickedPhotoBase64 = null; isAnnouncement = false
+                                                    postCaption = ""; postTagsText = ""; postLocation = ""
+                                                    pickedPhotoUrl = null; pickedPhotoSizeKb = 0L
+                                                    pickedFileUrl = null; pickedFileName = null; pickedFileSizeKb = 0L
+                                                    isAnnouncement = false
                                                     onPostPublished()
                                                 }
                                             )
                                         } else {
+                                            val postType = when {
+                                                pickedPhotoUrl != null -> "PHOTO"
+                                                pickedFileUrl != null -> "FILE"
+                                                else -> "TEXT"
+                                            }
                                             viewModel.publishSocialPost(
                                                 caption = postCaption,
-                                                postType = if (pickedPhotoBase64 != null) "PHOTO" else "TEXT",
+                                                postType = postType,
                                                 audience = audience,
-                                                mediaData = pickedPhotoBase64,
-                                                mediaSizeKb = pickedPhotoSizeKb,
+                                                mediaData = pickedPhotoUrl,
+                                                fileUrl = pickedFileUrl,
+                                                mediaFileName = pickedFileName,
+                                                mediaSizeKb = finalSizeKb,
                                                 tags = parsedTags,
                                                 location = postLocation,
                                                 commentsEnabled = commentsEnabled,
                                                 onPublished = {
-                                                    postCaption = ""; postTagsText = ""; postLocation = ""; pickedPhotoBase64 = null
+                                                    postCaption = ""; postTagsText = ""; postLocation = ""
+                                                    pickedPhotoUrl = null; pickedPhotoSizeKb = 0L
+                                                    pickedFileUrl = null; pickedFileName = null; pickedFileSizeKb = 0L
                                                     onPostPublished()
                                                 }
                                             )
                                         }
                                     },
-                                    enabled = (postCaption.isNotBlank() || pickedPhotoBase64 != null) && (!publishToCommunity || activeMembership != null),
+                                    enabled = !isProcessingMedia &&
+                                        (postCaption.isNotBlank() || pickedPhotoUrl != null || pickedFileUrl != null) &&
+                                        (!publishToCommunity || activeMembership != null),
                                     modifier = Modifier.weight(1f).height(50.dp).testTag("publish_post_button")
                                 ) {
                                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
-                                    Text(if (publishToCommunity && activeMembership != null) "Post to ${activeMembership.communityName}" else "Publish Post")
+                                    Text(
+                                        if (publishToCommunity && activeMembership != null) "Post to ${activeMembership.communityName}"
+                                        else "Publish Post",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
                     }
                 }
 
-                // 1: UPLOAD VIDEO / CREATE SHORT VIDEO
+                // 1: VIDEO / REEL STUDIO WITH RECORD CAMERA + GALLERY + LIVE PREVIEW + AUDIENCE SELECTOR
                 1 -> {
                     GlassCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("Upload Video / Short Video", style = MaterialTheme.typography.headlineMedium)
+                            Text("Video / Reel Studio", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                             Text(
-                                "Pick a video from your device (up to 3 min / 100 MB) to auto-extract a crisp thumbnail, or paste a direct HTTPS MP4 URL for cross-device streaming in CIRCLE Videos.",
+                                "Record live with your camera or pick from gallery. Videos upload straight to cloud storage for instant cross-device streaming.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
 
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(selected = isShortVerticalVideo, onClick = { isShortVerticalVideo = true }, label = { Text("Short Vertical Video") })
-                                FilterChip(selected = !isShortVerticalVideo, onClick = { isShortVerticalVideo = false }, label = { Text("Standard Video Post") })
+                                FilterChip(selected = isShortVerticalVideo, onClick = { isShortVerticalVideo = true }, label = { Text("Short Reel") })
+                                FilterChip(selected = !isShortVerticalVideo, onClick = { isShortVerticalVideo = false }, label = { Text("Standard Video") })
                             }
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("PUBLIC" to "Public", "FRIENDS" to "Friends Only").forEach { (key, label) ->
-                                    FilterChip(selected = audience == key, onClick = { audience = key }, label = { Text(label) })
+                            OneTapAudienceSelector(
+                                publishToCommunity = publishToCommunity,
+                                audience = audience,
+                                selectedCommunityId = selectedCommunityId,
+                                memberships = memberships,
+                                includePrivateOption = false,
+                                onSelectSocial = { aud ->
+                                    publishToCommunity = false
+                                    audience = aud
+                                },
+                                onSelectCommunity = { commId ->
+                                    publishToCommunity = true
+                                    selectedCommunityId = commId
                                 }
-                            }
+                            )
 
-                            OutlinedButton(
-                                onClick = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
-                                modifier = Modifier.fillMaxWidth().testTag("pick_video_button")
+                            // Prominent Record Video (Camera) & Gallery Video Buttons
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(Icons.Default.VideoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(if (videoThumbBase64 != null) "Change Device Video" else "Select Video from Device")
+                                Button(
+                                    onClick = { launchLiveCameraVideo() },
+                                    enabled = !isProcessingMedia,
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("record_video_camera_button")
+                                ) {
+                                    Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Record Video")
+                                }
+                                FilledTonalButton(
+                                    onClick = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+                                    enabled = !isProcessingMedia,
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("pick_video_button")
+                                ) {
+                                    Icon(Icons.Default.VideoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Gallery")
+                                }
                             }
 
                             if (isProcessingMedia) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Validating video size, duration & extracting frame...", style = MaterialTheme.typography.bodySmall)
-                                }
+                                UploadProgressCard(uploadStatusLabel ?: "Uploading video to cloud...", uploadProgress)
                             }
 
                             if (!videoStatusInfo.isNullOrBlank()) {
                                 Text(videoStatusInfo!!, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
                             }
 
-                            val thumbBmp = rememberBase64Bitmap(videoThumbBase64)
-                            if (thumbBmp != null) {
-                                Image(
-                                    bitmap = thumbBmp.asImageBitmap(),
+                            val hasValidCloudUrl = CloudStorageUploader.isCloudHttpUrl(videoStreamUrl)
+                            if (hasValidCloudUrl) {
+                                CircleInlineVideoPlayer(
+                                    videoUrl = videoStreamUrl,
+                                    thumbnailBase64 = videoThumbUrl,
+                                    cornerRadius = 14.dp,
+                                    onExpandFullscreen = { showFullscreenVideoPreview = true }
+                                )
+                            } else if (!videoThumbUrl.isNullOrBlank()) {
+                                CircleMediaImage(
+                                    source = videoThumbUrl,
                                     contentDescription = "Video thumbnail preview",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxWidth().height(200.dp).clip(RoundedCornerShape(14.dp))
@@ -655,10 +871,11 @@ fun CreateScreen(
 
                             OutlinedTextField(
                                 value = videoStreamUrl,
-                                onValueChange = { videoStreamUrl = it.take(500) },
-                                label = { Text("Streamable Video URL (optional HTTPS MP4)") },
+                                onValueChange = { videoStreamUrl = it.take(1000) },
+                                label = { Text("Cloud HTTPS Video URL (auto-filled on upload)") },
                                 placeholder = { Text("https://.../clip.mp4") },
                                 singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
 
@@ -666,8 +883,9 @@ fun CreateScreen(
                                 value = videoCaption,
                                 onValueChange = { videoCaption = it.take(1500) },
                                 label = { Text("Video Caption") },
-                                placeholder = { Text("Describe your video...") },
-                                minLines = 3,
+                                placeholder = { Text("Describe your video or reel...") },
+                                minLines = 2,
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth().testTag("video_caption_input")
                             )
 
@@ -676,6 +894,7 @@ fun CreateScreen(
                                 onValueChange = { postTagsText = it.take(160) },
                                 label = { Text("Hashtags (comma separated)") },
                                 singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
 
@@ -691,28 +910,54 @@ fun CreateScreen(
                             Button(
                                 onClick = {
                                     val tags = postTagsText.split(",", " ").map { it.trim().removePrefix("#") }.filter { it.isNotBlank() }
-                                    viewModel.publishSocialPost(
-                                        caption = videoCaption,
-                                        postType = if (isShortVerticalVideo) "SHORT_VIDEO" else "VIDEO",
-                                        audience = audience,
-                                        mediaData = videoThumbBase64,
-                                        videoUrl = videoStreamUrl.ifBlank { null },
-                                        videoDurationSec = videoDurationSec,
-                                        mediaSizeKb = videoSizeKb,
-                                        tags = tags,
-                                        commentsEnabled = commentsEnabled,
-                                        onPublished = {
-                                            videoCaption = ""; videoStreamUrl = ""; videoThumbBase64 = null; videoDurationSec = 0L; videoStatusInfo = null
-                                            onPostPublished()
-                                        }
-                                    )
+                                    val cleanVideoUrl = CloudStorageUploader.sanitizeCloudUrlOrNull(videoStreamUrl)
+                                    val vPostType = if (isShortVerticalVideo) "SHORT_VIDEO" else "VIDEO"
+                                    if (publishToCommunity && activeMembership != null) {
+                                        viewModel.publishPost(
+                                            communityId = activeMembership.communityId,
+                                            communityName = activeMembership.communityName,
+                                            caption = videoCaption,
+                                            postType = vPostType,
+                                            mediaData = videoThumbUrl,
+                                            videoUrl = cleanVideoUrl,
+                                            videoDurationSec = videoDurationSec,
+                                            mediaSizeKb = videoSizeKb,
+                                            tags = tags,
+                                            commentsEnabled = commentsEnabled,
+                                            onPublished = {
+                                                videoCaption = ""; videoStreamUrl = ""; videoThumbUrl = null; videoDurationSec = 0L; videoStatusInfo = null
+                                                onPostPublished()
+                                            }
+                                        )
+                                    } else {
+                                        viewModel.publishSocialPost(
+                                            caption = videoCaption,
+                                            postType = vPostType,
+                                            audience = audience,
+                                            mediaData = videoThumbUrl,
+                                            videoUrl = cleanVideoUrl,
+                                            videoDurationSec = videoDurationSec,
+                                            mediaSizeKb = videoSizeKb,
+                                            tags = tags,
+                                            commentsEnabled = commentsEnabled,
+                                            onPublished = {
+                                                videoCaption = ""; videoStreamUrl = ""; videoThumbUrl = null; videoDurationSec = 0L; videoStatusInfo = null
+                                                onPostPublished()
+                                            }
+                                        )
+                                    }
                                 },
-                                enabled = videoCaption.isNotBlank() || videoThumbBase64 != null || videoStreamUrl.isNotBlank(),
+                                enabled = !isProcessingMedia && (hasValidCloudUrl || videoCaption.isNotBlank()) && (!publishToCommunity || activeMembership != null),
                                 modifier = Modifier.fillMaxWidth().height(52.dp).testTag("publish_video_button")
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text("Publish Video")
+                                Text(
+                                    if (publishToCommunity && activeMembership != null) "Publish Video to ${activeMembership.communityName}"
+                                    else "Publish Cloud Video",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
@@ -722,24 +967,22 @@ fun CreateScreen(
                 2 -> {
                     GlassCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("Create Interactive Poll", style = MaterialTheme.typography.headlineMedium)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(selected = !publishToCommunity, onClick = { publishToCommunity = false }, label = { Text("Social Feed") })
-                                FilterChip(selected = publishToCommunity, onClick = { publishToCommunity = true }, label = { Text("Community") })
-                            }
-                            if (publishToCommunity && memberships.isNotEmpty()) {
-                                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    memberships.forEach { m ->
-                                        FilterChip(selected = selectedCommunityId == m.communityId, onClick = { selectedCommunityId = m.communityId }, label = { Text(m.communityName) })
-                                    }
+                            Text("Create Interactive Poll", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            OneTapAudienceSelector(
+                                publishToCommunity = publishToCommunity,
+                                audience = audience,
+                                selectedCommunityId = selectedCommunityId,
+                                memberships = memberships,
+                                includePrivateOption = false,
+                                onSelectSocial = { aud ->
+                                    publishToCommunity = false
+                                    audience = aud
+                                },
+                                onSelectCommunity = { commId ->
+                                    publishToCommunity = true
+                                    selectedCommunityId = commId
                                 }
-                            } else if (!publishToCommunity) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf("PUBLIC" to "Public", "FRIENDS" to "Friends").forEach { (k, l) ->
-                                        FilterChip(selected = audience == k, onClick = { audience = k }, label = { Text(l) })
-                                    }
-                                }
-                            }
+                            )
 
                             OutlinedTextField(
                                 value = pollQuestion,
@@ -783,14 +1026,13 @@ fun CreateScreen(
                             )
 
                             val validOpts = pollOptions.map { it.trim() }.filter { it.isNotBlank() }
-                            val activeComm = memberships.firstOrNull { it.communityId == selectedCommunityId } ?: memberships.firstOrNull()
                             Button(
                                 onClick = {
                                     val hrs = pollExpireHours.toIntOrNull() ?: 24
-                                    if (publishToCommunity && activeComm != null) {
+                                    if (publishToCommunity && activeMembership != null) {
                                         viewModel.publishPost(
-                                            communityId = activeComm.communityId,
-                                            communityName = activeComm.communityName,
+                                            communityId = activeMembership.communityId,
+                                            communityName = activeMembership.communityName,
                                             caption = pollQuestion,
                                             postType = "POLL",
                                             pollQuestion = pollQuestion,
@@ -816,7 +1058,7 @@ fun CreateScreen(
                                         )
                                     }
                                 },
-                                enabled = pollQuestion.isNotBlank() && validOpts.size >= 2 && (!publishToCommunity || activeComm != null),
+                                enabled = pollQuestion.isNotBlank() && validOpts.size >= 2 && (!publishToCommunity || activeMembership != null),
                                 modifier = Modifier.fillMaxWidth().height(52.dp).testTag("publish_poll_button")
                             ) {
                                 Icon(Icons.Default.Poll, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -827,7 +1069,7 @@ fun CreateScreen(
                     }
                 }
 
-                // 3: AI ART STUDIO (PRESERVED + ENHANCED FOR SOCIAL & COMMUNITIES)
+                // 3: AI ART STUDIO
                 3 -> {
                     GlassCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -835,7 +1077,7 @@ fun CreateScreen(
                                 Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
                                 Spacer(Modifier.width(8.dp))
                                 Column {
-                                    Text("CIRCLE AI Art Studio", style = MaterialTheme.typography.headlineMedium)
+                                    Text("CIRCLE AI Art Studio", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                                     Text(
                                         "Generate artwork with Firebase AI Logic and share to your feed or communities.",
                                         style = MaterialTheme.typography.bodySmall,
@@ -967,19 +1209,18 @@ fun CreateScreen(
                                             modifier = Modifier.weight(1f)
                                         ) { Text("Post to Feed") }
                                     }
-                                    if (memberships.isNotEmpty()) {
-                                        val target = memberships.firstOrNull { it.communityId == selectedCommunityId } ?: memberships.first()
+                                    if (activeMembership != null) {
                                         OutlinedButton(
                                             onClick = {
                                                 viewModel.publishAiArtworkToCommunity(
-                                                    communityId = target.communityId,
-                                                    communityName = target.communityName,
+                                                    communityId = activeMembership.communityId,
+                                                    communityName = activeMembership.communityName,
                                                     caption = aiPublishCaption.ifBlank { gen.prompt },
                                                     onPublished = { aiPublishCaption = ""; onPostPublished() }
                                                 )
                                             },
                                             modifier = Modifier.fillMaxWidth()
-                                        ) { Text("Share to ${target.communityName}") }
+                                        ) { Text("Share to ${activeMembership.communityName}") }
                                     }
                                 }
                             }
@@ -987,11 +1228,11 @@ fun CreateScreen(
                     }
                 }
 
-                // 4: CREATE COMMUNITY (PUBLIC OR PRIVATE + OPEN OR APPROVAL)
+                // 4: CREATE COMMUNITY
                 4 -> {
                     GlassCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("Create Community", style = MaterialTheme.typography.headlineMedium)
+                            Text("Create Community", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                             Text("Launch a Public discoverable hub or a Private invite/passcode circle.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                             Text("Visibility", style = MaterialTheme.typography.titleSmall)
@@ -1011,6 +1252,28 @@ fun CreateScreen(
                                         Text("Approve join requests before new members enter", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     Switch(checked = commApprovalRequired, onCheckedChange = { commApprovalRequired = it })
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Allow All Members to Chat & Post", style = MaterialTheme.typography.titleSmall)
+                                        Text("Turn off for Admin-Only broadcast mode", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Switch(checked = !commAdminOnlyMode, onCheckedChange = { commAdminOnlyMode = !it })
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Allow Members to Add Friends", style = MaterialTheme.typography.titleSmall)
+                                        Text("Let regular members invite/add new people", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Switch(checked = commAllowMembersToAdd, onCheckedChange = { commAllowMembersToAdd = it })
                                 }
                             }
 
@@ -1043,17 +1306,20 @@ fun CreateScreen(
                             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 CoverPresets.forEach { preset ->
                                     FilterChip(
-                                        selected = commCoverPreset == preset && commCoverBase64 == null,
-                                        onClick = { commCoverPreset = preset; commCoverBase64 = null },
+                                        selected = commCoverPreset == preset && commCoverUrl == null,
+                                        onClick = { commCoverPreset = preset; commCoverUrl = null },
                                         label = { Text(preset.lowercase().replaceFirstChar { it.uppercase() }) }
                                     )
                                 }
-                                OutlinedButton(onClick = {
-                                    coverPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                }) {
+                                OutlinedButton(
+                                    onClick = {
+                                        coverPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    },
+                                    enabled = !isProcessingMedia
+                                ) {
                                     Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text(if (commCoverBase64 != null) "Cover Selected" else "Upload Cover")
+                                    Text(if (commCoverUrl != null) "Cloud Cover Ready" else "Upload Cover")
                                 }
                             }
 
@@ -1090,18 +1356,20 @@ fun CreateScreen(
                                         category = commCategory,
                                         rulesText = commRules,
                                         coverPreset = commCoverPreset,
-                                        coverData = commCoverBase64,
+                                        coverData = commCoverUrl,
                                         maxUses = commMaxUses.toLongOrNull() ?: 0L,
                                         expiresInDays = commExpireDays.toIntOrNull(),
                                         visibility = commVisibility,
                                         joinApprovalRequired = commApprovalRequired,
+                                        adminOnlyMode = if (commVisibility == "PUBLIC") commAdminOnlyMode else false,
+                                        allowMembersToAddMembers = if (commVisibility == "PUBLIC") commAllowMembersToAdd else false,
                                         onCreated = { commId, secret ->
-                                            commName = ""; commDesc = ""; commCoverBase64 = null
+                                            commName = ""; commDesc = ""; commCoverUrl = null
                                             createdSecretModal = commId to secret
                                         }
                                     )
                                 },
-                                enabled = commName.trim().length >= 2,
+                                enabled = commName.trim().length >= 2 && !isProcessingMedia,
                                 modifier = Modifier.fillMaxWidth().height(52.dp).testTag("submit_create_community_button")
                             ) {
                                 Icon(Icons.Default.Groups, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1112,56 +1380,90 @@ fun CreateScreen(
                     }
                 }
 
-                // 5: CREATE 24-HOUR STORY
+                // 5: 24-HOUR STORY STUDIO WITH LIVE CAMERA + GALLERY
                 else -> {
                     GlassCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("Create 24-Hour Story", style = MaterialTheme.typography.headlineMedium)
-                            Text("Share a photo, video clip, or thought that stays live at the top of Home for 24 hours.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Create 24-Hour Story", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Snap a live photo, record a quick video, or pick from your gallery to share at the top of Home for 24 hours.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
 
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(selected = storyAudience == "PUBLIC", onClick = { storyAudience = "PUBLIC" }, label = { Text("Public") })
-                                FilterChip(selected = storyAudience == "FRIENDS", onClick = { storyAudience = "FRIENDS" }, label = { Text("Friends Only") })
+                                FilterChip(
+                                    selected = storyAudience == "PUBLIC",
+                                    onClick = { storyAudience = "PUBLIC" },
+                                    leadingIcon = { Icon(Icons.Default.Public, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    label = { Text("Public") }
+                                )
+                                FilterChip(
+                                    selected = storyAudience == "FRIENDS",
+                                    onClick = { storyAudience = "FRIENDS" },
+                                    leadingIcon = { Icon(Icons.Default.People, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    label = { Text("Friends Only") }
+                                )
                             }
 
+                            // Prominent Camera Row (Take Photo / Record Video)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                OutlinedButton(
+                                Button(
+                                    onClick = { launchLiveCameraPhoto() },
+                                    enabled = !isProcessingMedia,
+                                    modifier = Modifier.weight(1f).testTag("story_camera_photo_button")
+                                ) {
+                                    Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Take Photo")
+                                }
+                                Button(
+                                    onClick = { launchLiveCameraVideo() },
+                                    enabled = !isProcessingMedia,
+                                    modifier = Modifier.weight(1f).testTag("story_camera_video_button")
+                                ) {
+                                    Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Record Video")
+                                }
+                            }
+
+                            // Gallery Pickers Row
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                FilledTonalButton(
                                     onClick = { postPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                    enabled = !isProcessingMedia,
                                     modifier = Modifier.weight(1f).testTag("pick_story_photo_button")
                                 ) {
                                     Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text(if (storyPhotoBase64 != null && storyVideoUrl == null) "Change Photo" else "Photo")
+                                    Text("Gallery Photo")
                                 }
-                                OutlinedButton(
+                                FilledTonalButton(
                                     onClick = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+                                    enabled = !isProcessingMedia,
                                     modifier = Modifier.weight(1f).testTag("pick_story_video_button")
                                 ) {
                                     Icon(Icons.Default.VideoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text(if (storyVideoUrl != null) "Change Video" else "Video")
+                                    Text("Gallery Video")
                                 }
                             }
 
                             if (isProcessingMedia) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Saving media...", style = MaterialTheme.typography.bodySmall)
-                                }
+                                UploadProgressCard(uploadStatusLabel ?: "Uploading story media...", uploadProgress)
                             }
 
                             if (!storyVideoStatus.isNullOrBlank()) {
                                 Text(storyVideoStatus!!, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
                             }
 
-                            val storyBmp = rememberBase64Bitmap(storyPhotoBase64)
-                            if (storyBmp != null) {
-                                Image(
-                                    bitmap = storyBmp.asImageBitmap(),
+                            if (!storyPhotoUrl.isNullOrBlank()) {
+                                CircleMediaImage(
+                                    source = storyPhotoUrl,
                                     contentDescription = "Story preview",
                                     contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxWidth().height(210.dp).clip(RoundedCornerShape(14.dp))
+                                    modifier = Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(14.dp))
                                 )
                             }
 
@@ -1170,7 +1472,8 @@ fun CreateScreen(
                                 onValueChange = { storyCaption = it.take(280) },
                                 label = { Text("Story Caption") },
                                 placeholder = { Text("Say something for the next 24 hours...") },
-                                minLines = 3,
+                                minLines = 2,
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth().testTag("story_caption_input")
                             )
 
@@ -1178,21 +1481,21 @@ fun CreateScreen(
                                 onClick = {
                                     val isVideoStory = !storyVideoUrl.isNullOrBlank()
                                     viewModel.createStory(
-                                        mediaData = storyPhotoBase64,
-                                        videoUrl = storyVideoUrl,
+                                        mediaData = storyPhotoUrl,
+                                        videoUrl = CloudStorageUploader.sanitizeCloudUrlOrNull(storyVideoUrl),
                                         mediaType = if (isVideoStory) "VIDEO" else "PHOTO",
                                         caption = storyCaption,
                                         audience = storyAudience,
                                         onDone = {
                                             storyCaption = ""
-                                            storyPhotoBase64 = null
+                                            storyPhotoUrl = null
                                             storyVideoUrl = null
                                             storyVideoStatus = null
                                             onPostPublished()
                                         }
                                     )
                                 },
-                                enabled = storyCaption.isNotBlank() || storyPhotoBase64 != null || !storyVideoUrl.isNullOrBlank(),
+                                enabled = !isProcessingMedia && (storyCaption.isNotBlank() || storyPhotoUrl != null || !storyVideoUrl.isNullOrBlank()),
                                 modifier = Modifier.fillMaxWidth().height(52.dp).testTag("publish_story_button")
                             ) {
                                 Icon(Icons.Default.AutoStories, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1203,6 +1506,98 @@ fun CreateScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun OneTapAudienceSelector(
+    publishToCommunity: Boolean,
+    audience: String,
+    selectedCommunityId: String,
+    memberships: List<UserMembership>,
+    includePrivateOption: Boolean,
+    onSelectSocial: (String) -> Unit,
+    onSelectCommunity: (String) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = "Audience / Destination",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = !publishToCommunity && audience == "PUBLIC",
+                onClick = { onSelectSocial("PUBLIC") },
+                leadingIcon = { Icon(Icons.Default.Public, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                label = { Text("Public") },
+                modifier = Modifier.testTag("audience_chip_public")
+            )
+            FilterChip(
+                selected = !publishToCommunity && audience == "FRIENDS",
+                onClick = { onSelectSocial("FRIENDS") },
+                leadingIcon = { Icon(Icons.Default.People, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                label = { Text("Friends") },
+                modifier = Modifier.testTag("audience_chip_friends")
+            )
+            if (includePrivateOption) {
+                FilterChip(
+                    selected = !publishToCommunity && audience == "PRIVATE",
+                    onClick = { onSelectSocial("PRIVATE") },
+                    leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Only Me") },
+                    modifier = Modifier.testTag("audience_chip_private")
+                )
+            }
+            memberships.forEach { m ->
+                FilterChip(
+                    selected = publishToCommunity && selectedCommunityId == m.communityId,
+                    onClick = { onSelectCommunity(m.communityId) },
+                    leadingIcon = { Icon(Icons.Default.Groups, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text(m.communityName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    modifier = Modifier.testTag("audience_chip_comm_${m.communityId}")
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UploadProgressCard(
+    label: String,
+    progress: Float
+) {
+    val pct = (progress.coerceIn(0.05f, 1f) * 100).toInt()
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Text("$pct%", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            }
+            LinearProgressIndicator(
+                progress = { progress.coerceIn(0.05f, 1f) },
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
+            )
         }
     }
 }

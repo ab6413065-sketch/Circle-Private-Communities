@@ -448,5 +448,146 @@ test('Legacy user documents missing optional moderation fields can still update 
   }));
 });
 
+test('Public community Admin-Only Mode, per-member Mute, and Member-Add toggle enforcement', async () => {
+  const ownerDb = dbFor(testEnv.authenticatedContext('pub_owner'));
+  const coAdminDb = dbFor(testEnv.authenticatedContext('pub_coadmin'));
+  const memberDb = dbFor(testEnv.authenticatedContext('pub_member'));
+  const newFriendDb = dbFor(testEnv.authenticatedContext('pub_friend'));
+
+  await assertSucceeds(ownerDb.doc('communities/c_gran').set({
+    ownerId: 'pub_owner',
+    coAdminId: null,
+    name: 'Public Creators',
+    visibility: 'PUBLIC',
+    adminOnlyMode: false,
+    allowMembersToAddMembers: true,
+    status: 'ACTIVE',
+    memberCount: 1,
+    postCount: 0,
+  }));
+  await assertSucceeds(ownerDb.doc('communities/c_gran/members/pub_owner').set({
+    userId: 'pub_owner', role: 'OWNER', muted: false, displayName: 'Owner',
+  }));
+  await assertSucceeds(memberDb.doc('communities/c_gran/members/pub_member').set({
+    userId: 'pub_member', role: 'MEMBER', muted: false, displayName: 'Member',
+  }));
+  await assertSucceeds(coAdminDb.doc('communities/c_gran/members/pub_coadmin').set({
+    userId: 'pub_coadmin', role: 'MEMBER', muted: false, displayName: 'CoAdmin',
+  }));
+  await assertSucceeds(ownerDb.doc('communities/c_gran/members/pub_coadmin').update({ role: 'CO_ADMIN' }));
+
+  // Default Public community: regular member can chat, post, and add a friend
+  await assertSucceeds(memberDb.doc('communities/c_gran/messages/m_ok').set({
+    communityId: 'c_gran', senderId: 'pub_member', text: 'Hey all', messageType: 'TEXT',
+  }));
+  await assertSucceeds(memberDb.doc('communities/c_gran/posts/p_ok').set({
+    communityId: 'c_gran', authorId: 'pub_member', caption: 'My update', pinned: false,
+  }));
+  await assertSucceeds(memberDb.doc('communities/c_gran/members/pub_friend').set({
+    userId: 'pub_friend', role: 'MEMBER', muted: false, displayName: 'Friend',
+  }));
+  await assertSucceeds(memberDb.doc('users/pub_friend/memberships/c_gran').set({
+    communityId: 'c_gran', communityName: 'Public Creators', role: 'MEMBER', visibility: 'PUBLIC',
+  }));
+
+  // Per-member mute: Co-Admin mutes pub_member -> pub_member blocked from chatting & posting, while pub_friend can still chat
+  await assertSucceeds(coAdminDb.doc('communities/c_gran/members/pub_member').update({ muted: true }));
+  await assertFails(memberDb.doc('communities/c_gran/messages/m_muted').set({
+    communityId: 'c_gran', senderId: 'pub_member', text: 'Blocked', messageType: 'TEXT',
+  }));
+  await assertFails(memberDb.doc('communities/c_gran/posts/p_muted').set({
+    communityId: 'c_gran', authorId: 'pub_member', caption: 'Blocked', pinned: false,
+  }));
+  await assertSucceeds(newFriendDb.doc('communities/c_gran/messages/m_friend_ok').set({
+    communityId: 'c_gran', senderId: 'pub_friend', text: 'Still allowed', messageType: 'TEXT',
+  }));
+
+  // Global Admin-Only Mode: Owner turns on adminOnlyMode -> regular unmuted member blocked, Co-Admin still allowed
+  await assertSucceeds(ownerDb.doc('communities/c_gran').update({ adminOnlyMode: true, allowMembersToAddMembers: false }));
+  await assertFails(newFriendDb.doc('communities/c_gran/messages/m_admin_only').set({
+    communityId: 'c_gran', senderId: 'pub_friend', text: 'Blocked by admin-only', messageType: 'TEXT',
+  }));
+  await assertFails(newFriendDb.doc('communities/c_gran/members/pub_stranger').set({
+    userId: 'pub_stranger', role: 'MEMBER', muted: false, displayName: 'Stranger',
+  }));
+  await assertSucceeds(coAdminDb.doc('communities/c_gran/messages/m_coadmin_ok').set({
+    communityId: 'c_gran', senderId: 'pub_coadmin', text: 'Admin update', messageType: 'TEXT',
+  }));
+});
+
+test('Private community ownership transfer promotes target to OWNER and demotes previous owner to CO_ADMIN', async () => {
+  const ownerDb = dbFor(testEnv.authenticatedContext('tr_owner'));
+  const coAdminDb = dbFor(testEnv.authenticatedContext('tr_coadmin'));
+  const outsiderDb = dbFor(testEnv.authenticatedContext('tr_outsider'));
+
+  await assertSucceeds(ownerDb.doc('communities/c_priv').set({
+    ownerId: 'tr_owner',
+    ownerName: 'Original Owner',
+    coAdminId: null,
+    name: 'Founders Vault',
+    visibility: 'PRIVATE',
+    status: 'ACTIVE',
+    memberCount: 2,
+    postCount: 0,
+  }));
+  await assertSucceeds(ownerDb.doc('communities/c_priv/members/tr_owner').set({
+    userId: 'tr_owner', role: 'OWNER', muted: false, displayName: 'Original Owner',
+  }));
+  await assertSucceeds(ownerDb.doc('communities/c_priv/members/tr_coadmin').set({
+    userId: 'tr_coadmin', role: 'MEMBER', muted: false, displayName: 'Next Owner',
+  }));
+  await assertSucceeds(ownerDb.doc('communities/c_priv/secrets/access').set({
+    inviteCode: 'SECRET123', passcode: '999999',
+  }));
+
+  // Non-owner cannot transfer ownership
+  await assertFails(coAdminDb.doc('communities/c_priv').update({
+    ownerId: 'tr_coadmin', ownerName: 'Next Owner', coAdminId: 'tr_owner',
+  }));
+
+  // Owner cannot transfer ownership to a non-member
+  await assertFails(ownerDb.doc('communities/c_priv').update({
+    ownerId: 'tr_outsider', ownerName: 'Outsider', coAdminId: 'tr_owner',
+  }));
+
+  // Atomic ownership transfer batch by current OWNER succeeds
+  const batch = ownerDb.batch();
+  batch.update(ownerDb.doc('communities/c_priv'), {
+    ownerId: 'tr_coadmin',
+    ownerName: 'Next Owner',
+    coAdminId: 'tr_owner',
+  });
+  batch.update(ownerDb.doc('communities/c_priv/members/tr_coadmin'), { role: 'OWNER', muted: false });
+  batch.update(ownerDb.doc('communities/c_priv/members/tr_owner'), { role: 'CO_ADMIN' });
+  await assertSucceeds(batch.commit());
+
+  // After transfer: new OWNER can read secrets vault; previous owner (now CO_ADMIN) cannot read secrets vault or delete community
+  await assertSucceeds(coAdminDb.doc('communities/c_priv/secrets/access').get());
+  await assertFails(ownerDb.doc('communities/c_priv/secrets/access').get());
+  await assertFails(ownerDb.doc('communities/c_priv').delete());
+  await assertFails(outsiderDb.doc('communities/c_priv').get());
+});
+
+test('Private chat allows FILE cloud attachments for participants only', async () => {
+  const aliceDb = dbFor(testEnv.authenticatedContext('file_alice'));
+  const bobDb = dbFor(testEnv.authenticatedContext('file_bob'));
+
+  await assertSucceeds(aliceDb.doc('privateChats/file_alice_file_bob').set({
+    participantUids: ['file_alice', 'file_bob'],
+    isGroup: false,
+    lastMessageText: '',
+  }));
+  await assertSucceeds(bobDb.doc('privateChats/file_alice_file_bob/messages/m_file1').set({
+    chatId: 'file_alice_file_bob',
+    senderId: 'file_bob',
+    text: 'Shared PDF',
+    fileUrl: 'https://firebasestorage.googleapis.com/v0/b/bucket/o/spec.pdf?alt=media',
+    fileName: 'spec.pdf',
+    fileSizeKb: 420,
+    messageType: 'FILE',
+  }));
+});
+
+
 
 
