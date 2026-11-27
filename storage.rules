@@ -1,0 +1,39 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Blaze-Plan Optional Upgrade: Firebase Cloud Storage rules for large video/file uploads
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isCommunityMember(communityId) {
+      return isSignedIn() &&
+        firestore.exists(/databases/(default)/documents/communities/$(communityId)/members/$(request.auth.uid));
+    }
+
+    function isChatParticipant(chatId) {
+      return isSignedIn() &&
+        request.auth.uid in firestore.get(/databases/(default)/documents/privateChats/$(chatId)).data.participantUids;
+    }
+
+    // User Avatars & Covers
+    match /users/{userId}/{allPaths=**} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && request.auth.uid == userId &&
+        request.resource.size < 10 * 1024 * 1024;
+    }
+
+    // Private Community Media (Photos, Videos, Shared Files)
+    match /communities/{communityId}/{allPaths=**} {
+      allow read: if isCommunityMember(communityId);
+      allow write: if isCommunityMember(communityId) &&
+        request.resource.size < 50 * 1024 * 1024;
+    }
+
+    // Strictly Participant-Only Private Chat Attachments
+    match /privateChats/{chatId}/{allPaths=**} {
+      allow read, write: if isChatParticipant(chatId) &&
+        request.resource.size < 25 * 1024 * 1024;
+    }
+  }
+}

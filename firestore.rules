@@ -1,0 +1,634 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Deny all access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // HELPER FUNCTIONS
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSelf(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isSuperAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/superAdmins/$(request.auth.uid)) ||
+        (
+          'email' in request.auth.token &&
+          'email_verified' in request.auth.token &&
+          request.auth.token.email == 'ab6413065@gmail.com' &&
+          request.auth.token.email_verified == true
+        )
+      );
+    }
+
+    function userDocExists() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function isActiveUser() {
+      return isSignedIn() && (
+        !userDocExists() ||
+        !('status' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'ACTIVE'
+      );
+    }
+
+    function isFriendOf(ownerUid) {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(ownerUid)/friends/$(request.auth.uid));
+    }
+
+    function isCommunityMember(communityId) {
+      return isSignedIn() && exists(/databases/$(database)/documents/communities/$(communityId)/members/$(request.auth.uid));
+    }
+
+    function communityDoc(communityId) {
+      return get(/databases/$(database)/documents/communities/$(communityId));
+    }
+
+    function memberRole(communityId) {
+      return get(/databases/$(database)/documents/communities/$(communityId)/members/$(request.auth.uid)).data.role;
+    }
+
+    function isCommunityOwner(communityId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/communities/$(communityId)) &&
+        communityDoc(communityId).data.ownerId == request.auth.uid;
+    }
+
+    function isCommunityCoAdmin(communityId) {
+      return isSignedIn() && (
+        (exists(/databases/$(database)/documents/communities/$(communityId)) &&
+          communityDoc(communityId).data.coAdminId == request.auth.uid) ||
+        (isCommunityMember(communityId) && memberRole(communityId) in ['ADMIN', 'CO_ADMIN'])
+      );
+    }
+
+    function isCommunityModerator(communityId) {
+      return isCommunityOwner(communityId) || isCommunityCoAdmin(communityId) ||
+        (isCommunityMember(communityId) && memberRole(communityId) == 'MODERATOR');
+    }
+
+    function isCommunityAdmin(communityId) {
+      return isCommunityOwner(communityId) || isCommunityCoAdmin(communityId);
+    }
+
+    function isDeterministicPairIdForUser(docId) {
+      return isValidId(docId) && (
+        docId.matches('^' + request.auth.uid + '_.+$') ||
+        docId.matches('^.+_' + request.auth.uid + '$')
+      );
+    }
+
+    function isChatParticipant(chatId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/privateChats/$(chatId)) &&
+        get(/databases/$(database)/documents/privateChats/$(chatId)).data.participantUids is list &&
+        request.auth.uid in get(/databases/$(database)/documents/privateChats/$(chatId)).data.participantUids;
+    }
+
+    function isValidPrivateChatCreate(data) {
+      return data.participantUids is list &&
+        data.participantUids.size() >= 2 &&
+        data.participantUids.size() <= 25 &&
+        request.auth.uid in data.participantUids &&
+        (!('isGroup' in data) || data.isGroup is bool) &&
+        (!('groupName' in data) || data.groupName == null || (data.groupName is string && data.groupName.size() <= 80)) &&
+        (!('isRequest' in data) || data.isRequest is bool) &&
+        (!('lastMessageText' in data) || data.lastMessageText == null || (data.lastMessageText is string && data.lastMessageText.size() <= 300));
+    }
+
+    function isValidPrivateChatUpdate(incoming, existing) {
+      return incoming.participantUids == existing.participantUids &&
+        (!('isGroup' in existing) || incoming.isGroup == existing.isGroup) &&
+        (!('createdAt' in existing) || incoming.createdAt == existing.createdAt) &&
+        incoming.diff(existing).affectedKeys().hasOnly([
+          'lastMessageText', 'lastMessageSenderId', 'typingUid', 'readByUids',
+          'isRequest', 'acceptedByUids', 'groupName', 'participantNames', 'updatedAt'
+        ]) &&
+        (!('lastMessageText' in incoming) || incoming.lastMessageText == null || (incoming.lastMessageText is string && incoming.lastMessageText.size() <= 300)) &&
+        (!('groupName' in incoming) || incoming.groupName == null || (incoming.groupName is string && incoming.groupName.size() <= 80));
+    }
+
+    function isValidPrivateMessageCreate(data) {
+      return data.senderId == request.auth.uid &&
+        (!('text' in data) || (data.text is string && data.text.size() <= 2500)) &&
+        (!('messageType' in data) || data.messageType in ['TEXT', 'IMAGE', 'VIDEO', 'SHARED_POST', 'VOICE_NOTE']);
+    }
+
+    function validAccessKeyJoin(communityId, keyHash) {
+      return keyHash is string &&
+        keyHash.size() == 64 &&
+        exists(/databases/$(database)/documents/accessKeys/$(keyHash)) &&
+        get(/databases/$(database)/documents/accessKeys/$(keyHash)).data.communityId == communityId &&
+        get(/databases/$(database)/documents/accessKeys/$(keyHash)).data.active == true &&
+        (
+          get(/databases/$(database)/documents/accessKeys/$(keyHash)).data.maxUses == 0 ||
+          get(/databases/$(database)/documents/accessKeys/$(keyHash)).data.usedCount < get(/databases/$(database)/documents/accessKeys/$(keyHash)).data.maxUses
+        ) &&
+        (
+          !('expiresAt' in get(/databases/$(database)/documents/accessKeys/$(keyHash)).data) ||
+          get(/databases/$(database)/documents/accessKeys/$(keyHash)).data.expiresAt == null ||
+          request.time < get(/databases/$(database)/documents/accessKeys/$(keyHash)).data.expiresAt
+        );
+    }
+
+    function canReadSocialPost(data) {
+      return isSuperAdmin() ||
+        (isSignedIn() && data.authorId == request.auth.uid) ||
+        (isSignedIn() && data.audience == 'PUBLIC') ||
+        (isSignedIn() && data.audience == 'FRIENDS' && isFriendOf(data.authorId));
+    }
+
+    // -------------------------------------------------------------------------
+    // SUPER ADMIN ROSTER (SERVER-PROVISIONED ONLY)
+    // -------------------------------------------------------------------------
+    match /superAdmins/{uid} {
+      allow get: if isSelf(uid) || isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // USERS (PRIVATE PII + SUBCOLLECTIONS)
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isSelf(userId) || isSuperAdmin();
+      allow list: if isSuperAdmin();
+
+      allow create: if isSelf(userId) &&
+        request.resource.data.userId == userId &&
+        request.resource.data.status == 'ACTIVE' &&
+        request.resource.data.warningCount == 0 &&
+        request.resource.data.displayName is string &&
+        request.resource.data.displayName.size() >= 1 &&
+        request.resource.data.displayName.size() <= 80;
+
+      allow update: if isSuperAdmin() || (
+        isSelf(userId) &&
+        request.resource.data.userId == resource.data.userId &&
+        (!('status' in resource.data)
+          ? (!('status' in request.resource.data) || request.resource.data.status == 'ACTIVE')
+          : request.resource.data.status == resource.data.status) &&
+        (!('warningCount' in resource.data)
+          ? (!('warningCount' in request.resource.data) || request.resource.data.warningCount == 0)
+          : request.resource.data.warningCount == resource.data.warningCount) &&
+        (!('moderationReason' in resource.data)
+          ? (!('moderationReason' in request.resource.data) || request.resource.data.moderationReason == null)
+          : request.resource.data.moderationReason == resource.data.moderationReason)
+      ) || (
+        // Allow counter updates when another signed-in user follows/friends
+        isSignedIn() && isActiveUser() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['followersCount', 'friendsCount', 'updatedAt'])
+      );
+
+      allow delete: if isSelf(userId) || isSuperAdmin();
+
+      match /memberships/{communityId} {
+        allow read: if isSelf(userId) || isSuperAdmin();
+        allow create, update: if (isSelf(userId) && isActiveUser()) || isCommunityAdmin(communityId) || isSuperAdmin();
+        allow delete: if isSelf(userId) || isCommunityAdmin(communityId) || isSuperAdmin();
+      }
+
+      match /friends/{friendUid} {
+        allow read: if isSelf(userId) || isSelf(friendUid) || isSuperAdmin() || isFriendOf(userId);
+        allow create: if isActiveUser() && (
+          isSelf(userId) ||
+          (isSelf(friendUid) && (
+            exists(/databases/$(database)/documents/friendRequests/$(userId + '_' + friendUid)) ||
+            exists(/databases/$(database)/documents/friendRequests/$(friendUid + '_' + userId))
+          ))
+        );
+        allow delete: if isSelf(userId) || isSelf(friendUid) || isSuperAdmin();
+      }
+
+      match /following/{targetUid} {
+        allow read: if isSignedIn();
+        allow write: if isSelf(userId) && isActiveUser();
+      }
+
+      match /followers/{followerUid} {
+        allow read: if isSignedIn();
+        allow create, delete: if isActiveUser() && (isSelf(followerUid) || isSelf(userId));
+      }
+
+      match /savedPosts/{postId} {
+        allow read, write: if isSelf(userId);
+      }
+
+      match /collections/{collectionId} {
+        allow read, write: if isSelf(userId);
+      }
+
+      match /drafts/{draftId} {
+        allow read, write: if isSelf(userId);
+      }
+
+      match /hiddenPosts/{postId} {
+        allow read, write: if isSelf(userId);
+      }
+
+      match /blockedUsers/{blockedUid} {
+        allow read, write: if isSelf(userId);
+      }
+
+      match /restrictedUsers/{restrictedUid} {
+        allow read, write: if isSelf(userId);
+      }
+
+      match /notifications/{notificationId} {
+        allow read, update, delete: if isSelf(userId) || isSuperAdmin();
+        allow create: if isSignedIn() && isActiveUser() &&
+          request.resource.data.recipientId == userId &&
+          request.resource.data.senderId == request.auth.uid;
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // PUBLIC PROFILES (SAFE NON-PII DIRECTORY)
+    // -------------------------------------------------------------------------
+    match /publicProfiles/{userId} {
+      allow get: if isSignedIn();
+      allow list: if isSignedIn() && (isSuperAdmin() || resource.data.accountPrivate == false);
+      allow create, update: if (
+        isSelf(userId) &&
+        request.resource.data.userId == userId &&
+        !('email' in request.resource.data)
+      ) || (
+        isSignedIn() && isActiveUser() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['followersCount', 'friendsCount', 'updatedAt'])
+      );
+      allow delete: if isSelf(userId) || isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // FRIEND REQUESTS
+    // -------------------------------------------------------------------------
+    match /friendRequests/{requestId} {
+      allow get: if isSignedIn() && (
+        isSuperAdmin() ||
+        (resource != null && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid)) ||
+        (resource == null && isDeterministicPairIdForUser(requestId))
+      );
+      allow list: if isSignedIn() && (
+        resource.data.fromUid == request.auth.uid ||
+        resource.data.toUid == request.auth.uid ||
+        isSuperAdmin()
+      );
+      allow create: if isSignedIn() && isActiveUser() &&
+        request.resource.data.fromUid == request.auth.uid &&
+        request.resource.data.toUid is string &&
+        request.resource.data.toUid != request.auth.uid &&
+        request.resource.data.status == 'PENDING';
+      allow update: if isSignedIn() && isActiveUser() && (
+        (resource.data.toUid == request.auth.uid && request.resource.data.status in ['ACCEPTED', 'REJECTED']) ||
+        (resource.data.fromUid == request.auth.uid && request.resource.data.status == 'CANCELLED')
+      );
+      allow delete: if isSignedIn() && (
+        resource.data.fromUid == request.auth.uid ||
+        resource.data.toUid == request.auth.uid ||
+        isSuperAdmin()
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // SOCIAL FEED POSTS, SHORT VIDEOS & POLLS
+    // -------------------------------------------------------------------------
+    match /socialPosts/{postId} {
+      allow get: if isSignedIn() && resource != null && canReadSocialPost(resource.data);
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        resource.data.audience == 'PUBLIC' ||
+        resource.data.authorId == request.auth.uid ||
+        (resource.data.audience == 'FRIENDS' && isFriendOf(resource.data.authorId))
+      );
+
+      allow create: if isSignedIn() && isActiveUser() &&
+        request.resource.data.authorId == request.auth.uid &&
+        request.resource.data.audience in ['PUBLIC', 'FRIENDS', 'PRIVATE'];
+
+      allow update: if isSuperAdmin() || (
+        isSignedIn() && isActiveUser() && (
+          // Author edits own post
+          (resource.data.authorId == request.auth.uid && request.resource.data.authorId == resource.data.authorId) ||
+          // Signed-in viewer interacts (like, comment count, share count, view count, poll vote)
+          (canReadSocialPost(resource.data) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'likedByUids', 'likeCount', 'commentCount', 'shareCount', 'viewCount', 'pollVotes', 'updatedAt'
+            ]))
+        )
+      );
+
+      allow delete: if isSuperAdmin() || (isSignedIn() && resource.data.authorId == request.auth.uid);
+
+      match /comments/{commentId} {
+        allow read: if isSignedIn() &&
+          exists(/databases/$(database)/documents/socialPosts/$(postId)) &&
+          canReadSocialPost(get(/databases/$(database)/documents/socialPosts/$(postId)).data);
+        allow create: if isSignedIn() && isActiveUser() &&
+          request.resource.data.authorId == request.auth.uid &&
+          exists(/databases/$(database)/documents/socialPosts/$(postId)) &&
+          canReadSocialPost(get(/databases/$(database)/documents/socialPosts/$(postId)).data) &&
+          (!('commentsEnabled' in get(/databases/$(database)/documents/socialPosts/$(postId)).data) ||
+            get(/databases/$(database)/documents/socialPosts/$(postId)).data.commentsEnabled == true);
+        allow delete: if isSuperAdmin() ||
+          (isSignedIn() && resource.data.authorId == request.auth.uid) ||
+          (isSignedIn() && exists(/databases/$(database)/documents/socialPosts/$(postId)) &&
+            get(/databases/$(database)/documents/socialPosts/$(postId)).data.authorId == request.auth.uid);
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // 24-HOUR STORIES
+    // -------------------------------------------------------------------------
+    match /stories/{storyId} {
+      allow get: if isSignedIn() && resource != null && (
+        isSuperAdmin() ||
+        resource.data.authorId == request.auth.uid ||
+        resource.data.audience == 'PUBLIC' ||
+        (resource.data.audience == 'FRIENDS' && isFriendOf(resource.data.authorId))
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        resource.data.authorId == request.auth.uid ||
+        resource.data.audience == 'PUBLIC' ||
+        (resource.data.audience == 'FRIENDS' && isFriendOf(resource.data.authorId))
+      );
+
+      allow create: if isSignedIn() && isActiveUser() &&
+        request.resource.data.authorId == request.auth.uid &&
+        request.resource.data.audience in ['PUBLIC', 'FRIENDS'];
+
+      allow update: if isSignedIn() && isActiveUser() && (
+        resource.data.authorId == request.auth.uid ||
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewerUids', 'reactions'])
+      );
+
+      allow delete: if isSuperAdmin() || (isSignedIn() && resource.data.authorId == request.auth.uid);
+    }
+
+    // -------------------------------------------------------------------------
+    // COMMUNITIES & PRIVATE / PUBLIC ACCESS ISOLATION
+    // -------------------------------------------------------------------------
+    match /communities/{communityId} {
+      allow get: if isSignedIn() && (
+        isSuperAdmin() ||
+        (resource != null && resource.data.visibility == 'PUBLIC') ||
+        isCommunityMember(communityId) ||
+        isCommunityOwner(communityId)
+      );
+      allow list: if isSuperAdmin() || (
+        isSignedIn() &&
+        resource.data.visibility == 'PUBLIC' &&
+        resource.data.status == 'ACTIVE'
+      );
+
+      allow create: if isSignedIn() && isActiveUser() &&
+        request.resource.data.ownerId == request.auth.uid &&
+        request.resource.data.coAdminId == null &&
+        request.resource.data.status == 'ACTIVE' &&
+        (!('visibility' in request.resource.data) || request.resource.data.visibility in ['PRIVATE', 'PUBLIC']) &&
+        request.resource.data.name is string &&
+        request.resource.data.name.size() >= 2 &&
+        request.resource.data.name.size() <= 100;
+
+      allow update: if isSuperAdmin() || (
+        isCommunityAdmin(communityId) &&
+        isActiveUser() &&
+        request.resource.data.ownerId == resource.data.ownerId &&
+        request.resource.data.status == resource.data.status &&
+        (!('visibility' in request.resource.data) || request.resource.data.visibility in ['PRIVATE', 'PUBLIC'])
+      ) || (
+        isSignedIn() && isActiveUser() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberCount', 'postCount', 'updatedAt'])
+      );
+
+      allow delete: if isCommunityOwner(communityId) || isSuperAdmin();
+
+      // Owner-only plain-text inviteCode & passcode vault
+      match /secrets/{secretId} {
+        allow read, write: if isCommunityOwner(communityId) || isSuperAdmin();
+      }
+
+      // Join Requests (for approval-gated communities)
+      match /joinRequests/{requesterUid} {
+        allow read: if isSelf(requesterUid) || isCommunityAdmin(communityId) || isSuperAdmin();
+        allow create: if isSelf(requesterUid) && isActiveUser() &&
+          request.resource.data.userId == request.auth.uid &&
+          request.resource.data.status == 'PENDING';
+        allow update, delete: if isSelf(requesterUid) || isCommunityAdmin(communityId) || isSuperAdmin();
+      }
+
+      // Membership Roster
+      match /members/{memberUid} {
+        allow read: if isCommunityMember(communityId) || isCommunityOwner(communityId) || isSuperAdmin();
+
+        allow create: if isSignedIn() && isActiveUser() && (
+          // Owner self-registers during community creation
+          (isSelf(memberUid) && isCommunityOwner(communityId) && request.resource.data.role == 'OWNER') ||
+          // Admin approves a join request
+          (isCommunityAdmin(communityId) && request.resource.data.role == 'MEMBER') ||
+          // New member joins private circle via verified SHA-256 accessKey
+          (
+            isSelf(memberUid) &&
+            request.resource.data.userId == request.auth.uid &&
+            request.resource.data.role == 'MEMBER' &&
+            'joinedViaKeyHash' in request.resource.data &&
+            validAccessKeyJoin(communityId, request.resource.data.joinedViaKeyHash)
+          ) ||
+          // New member joins an open active PUBLIC community directly
+          (
+            isSelf(memberUid) &&
+            request.resource.data.userId == request.auth.uid &&
+            request.resource.data.role == 'MEMBER' &&
+            exists(/databases/$(database)/documents/communities/$(communityId)) &&
+            communityDoc(communityId).data.visibility == 'PUBLIC' &&
+            communityDoc(communityId).data.status == 'ACTIVE' &&
+            (!('joinApprovalRequired' in communityDoc(communityId).data) ||
+              communityDoc(communityId).data.joinApprovalRequired == false)
+          )
+        );
+
+        allow update: if isSuperAdmin() || (
+          isCommunityOwner(communityId) &&
+          memberUid != communityDoc(communityId).data.ownerId &&
+          request.resource.data.role in ['MEMBER', 'MODERATOR', 'CO_ADMIN', 'ADMIN']
+        ) || (
+          isCommunityCoAdmin(communityId) &&
+          memberUid != communityDoc(communityId).data.ownerId &&
+          request.resource.data.role in ['MEMBER', 'MODERATOR']
+        );
+
+        allow delete: if isSuperAdmin() ||
+          isSelf(memberUid) ||
+          (isCommunityOwner(communityId) && memberUid != request.auth.uid) ||
+          (isCommunityCoAdmin(communityId) && resource.data.role in ['MEMBER', 'MODERATOR']);
+      }
+
+      // Community Feed Posts (Strictly member-only)
+      match /posts/{postId} {
+        allow read: if isCommunityMember(communityId) || isCommunityOwner(communityId) || isSuperAdmin();
+
+        allow create: if (isCommunityMember(communityId) || isCommunityOwner(communityId)) && isActiveUser() &&
+          request.resource.data.authorId == request.auth.uid &&
+          request.resource.data.communityId == communityId &&
+          (request.resource.data.pinned == false || isCommunityModerator(communityId));
+
+        allow update: if isSuperAdmin() || (
+          (isCommunityMember(communityId) || isCommunityOwner(communityId)) && isActiveUser() && (
+            (resource.data.authorId == request.auth.uid && request.resource.data.authorId == resource.data.authorId) ||
+            (isCommunityModerator(communityId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pinned', 'updatedAt'])) ||
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likedByUids', 'likeCount', 'commentCount', 'pollVotes', 'updatedAt'])
+          )
+        );
+
+        allow delete: if isSuperAdmin() ||
+          isCommunityModerator(communityId) ||
+          ((isCommunityMember(communityId) || isCommunityOwner(communityId)) && resource.data.authorId == request.auth.uid);
+
+        match /comments/{commentId} {
+          allow read: if isCommunityMember(communityId) || isCommunityOwner(communityId) || isSuperAdmin();
+          allow create: if (isCommunityMember(communityId) || isCommunityOwner(communityId)) && isActiveUser() &&
+            request.resource.data.authorId == request.auth.uid;
+          allow delete: if isSuperAdmin() ||
+            isCommunityModerator(communityId) ||
+            ((isCommunityMember(communityId) || isCommunityOwner(communityId)) && resource.data.authorId == request.auth.uid);
+        }
+      }
+
+      // Real-Time Community Chat (Strictly member-only + role-checked announcements/moderation)
+      match /messages/{messageId} {
+        allow read: if isCommunityMember(communityId) || isCommunityOwner(communityId) || isSuperAdmin();
+
+        allow create: if (isCommunityMember(communityId) || isCommunityOwner(communityId)) && isActiveUser() &&
+          request.resource.data.senderId == request.auth.uid &&
+          (request.resource.data.messageType != 'ANNOUNCEMENT' || isCommunityModerator(communityId));
+
+        allow update: if (isCommunityMember(communityId) || isCommunityOwner(communityId)) && isActiveUser() && (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reaction']) ||
+          (resource.data.senderId == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'edited']))
+        );
+
+        allow delete: if isSuperAdmin() ||
+          isCommunityModerator(communityId) ||
+          ((isCommunityMember(communityId) || isCommunityOwner(communityId)) && resource.data.senderId == request.auth.uid);
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // SHA-256 HASH-KEYED ACCESS KEYS (NON-ENUMERABLE)
+    // -------------------------------------------------------------------------
+    match /accessKeys/{keyHash} {
+      allow get: if isSignedIn();
+      allow list: if isSuperAdmin();
+
+      allow create: if isSignedIn() && isActiveUser() &&
+        request.resource.data.ownerId == request.auth.uid &&
+        request.resource.data.keyHash == keyHash &&
+        isCommunityOwner(request.resource.data.communityId);
+
+      allow update: if isSuperAdmin() ||
+        (isSignedIn() && resource.data.ownerId == request.auth.uid) ||
+        (
+          isSignedIn() && isActiveUser() &&
+          resource.data.active == true &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedCount']) &&
+          request.resource.data.usedCount == resource.data.usedCount + 1
+        );
+
+      allow delete: if isSuperAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+    }
+
+    // -------------------------------------------------------------------------
+    // PERSONAL & GROUP CHATS (STRICTLY PARTICIPANT-ONLY — EVEN SUPER ADMIN BLOCKED)
+    // -------------------------------------------------------------------------
+    match /privateChats/{chatId} {
+      // Allow get on existing chats strictly for participants, AND allow safe existence
+      // check (resource == null) ONLY for deterministic 1-to-1 chat IDs containing request.auth.uid.
+      allow get: if isSignedIn() && isValidId(chatId) && (
+        (resource != null && resource.data.participantUids is list && request.auth.uid in resource.data.participantUids) ||
+        (resource == null && isDeterministicPairIdForUser(chatId))
+      );
+
+      // List queries must filter with .whereArrayContains("participantUids", uid)
+      allow list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
+
+      allow create: if isSignedIn() && isValidId(chatId) && isActiveUser() &&
+        isValidPrivateChatCreate(request.resource.data);
+
+      allow update: if isSignedIn() && isValidId(chatId) && isActiveUser() &&
+        resource.data.participantUids is list &&
+        request.auth.uid in resource.data.participantUids &&
+        isValidPrivateChatUpdate(request.resource.data, resource.data);
+
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow read: if isChatParticipant(chatId);
+        allow create: if isChatParticipant(chatId) && isValidId(messageId) && isActiveUser() &&
+          isValidPrivateMessageCreate(request.resource.data);
+        allow update: if isChatParticipant(chatId) && isValidId(messageId) && isActiveUser() && (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reaction']) ||
+          (
+            resource.data.senderId == request.auth.uid &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'edited']) &&
+            request.resource.data.text is string &&
+            request.resource.data.text.size() <= 2500
+          )
+        );
+        allow delete: if isChatParticipant(chatId) && resource.data.senderId == request.auth.uid;
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // SAFETY REPORTS & APPEALS
+    // -------------------------------------------------------------------------
+    match /reports/{reportId} {
+      allow get: if isSuperAdmin() || (isSignedIn() && resource != null && resource.data.reporterId == request.auth.uid);
+      allow list: if isSuperAdmin() || (isSignedIn() && resource.data.reporterId == request.auth.uid);
+      allow create: if isSignedIn() &&
+        request.resource.data.reporterId == request.auth.uid &&
+        request.resource.data.status == 'PENDING';
+      allow update: if isSuperAdmin() || (
+        isSignedIn() &&
+        resource.data.reporterId == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['appealText', 'updatedAt'])
+      );
+      allow delete: if isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // GLOBAL ANNOUNCEMENTS & APP CONFIG
+    // -------------------------------------------------------------------------
+    match /globalAnnouncements/{announcementId} {
+      allow read: if isSignedIn();
+      allow write: if isSuperAdmin();
+    }
+
+    match /appConfig/{docId} {
+      allow read: if isSignedIn();
+      allow write: if isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // IMMUTABLE SUPER ADMIN AUDIT LOGS
+    // -------------------------------------------------------------------------
+    match /adminAuditLogs/{logId} {
+      allow read: if isSuperAdmin();
+      allow create: if isSuperAdmin() && request.resource.data.adminUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}

@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">Circle</string>
+    <string name="app_tagline">Your People. Your Private Space.</string>
+    <string name="app_creator_attribution">Created by ABU HURAIRA KHAN</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_communities">Circles</string>
+    <string name="nav_create">Create</string>
+    <string name="nav_messages">Messages</string>
+    <string name="nav_profile">Profile</string>
+    <string name="auth_sign_in_google">Sign in with Google</string>
+    <string name="super_admin_dashboard_title">Super Admin Dashboard</string>
+    <string name="default_notification_channel_id">circle_social</string>
+    <string name="notif_channel_messages_name">Messages &amp; Group Chats</string>
+    <string name="notif_channel_messages_desc">Direct messages, group chats, and message requests</string>
+    <string name="notif_channel_social_name">Social Activity</string>
+    <string name="notif_channel_social_desc">Likes, comments, replies, follows, and friend requests</string>
+    <string name="notif_channel_communities_name">Communities &amp; Invites</string>
+    <string name="notif_channel_communities_desc">Community invites, join approvals, and circle activity</string>
+    <string name="notif_channel_announcements_name">Announcements &amp; Updates</string>
+    <string name="notif_channel_announcements_desc">Global announcements and new Circle app releases</string>
+    <string name="update_available_title">Update Available</string>
+    <string name="update_required_title">Update Required</string>
+    <string name="update_now_action">Download Update</string>
+    <string name="update_later_action">Later</string>
+</resources>

@@ -1,0 +1,113 @@
+{
+  "databaseId": "ai-studio-android-circlepr-0bdb03ee-3d7f-4d4c-a513-9ff9f22ba92c",
+  "projectId": "gen-lang-client-0754978204",
+  "collections": {
+    "users/{userId}": {
+      "description": "Private user profile, customization, privacy, and notification preferences (PII protected). Readable by self and verified Super Admin.",
+      "fields": [
+        "userId", "email", "username", "displayName", "bio", "aboutText", "interests",
+        "avatarData", "coverData", "profileTheme", "profileFrame", "profileBadge",
+        "featuredPostId", "featuredVideoId", "status", "accountPrivate", "online",
+        "showOnlineStatus", "showReadReceipts", "whoCanFriendRequest", "whoCanFollow",
+        "whoCanSeeFriends", "whoCanMessage", "notifyMessages", "notifyPosts",
+        "notifyLikes", "notifyComments", "notifyFriendRequests", "notifyInvites",
+        "notifyAnnouncements", "notifyMentions", "pushEnabled", "fcmToken",
+        "friendsCount", "followersCount", "followingCount", "postsCount", "videosCount",
+        "warningCount", "moderationReason", "deactivated", "createdAt", "updatedAt"
+      ]
+    },
+    "users/{userId}/memberships/{communityId}": {
+      "description": "Mirror index of Public and Private communities joined by the user."
+    },
+    "users/{userId}/friends/{friendUid}": {
+      "description": "Accepted mutual friends roster."
+    },
+    "users/{userId}/following/{targetUid}": {
+      "description": "Accounts followed by the user."
+    },
+    "users/{userId}/followers/{followerUid}": {
+      "description": "Followers of the user."
+    },
+    "users/{userId}/savedPosts/{postId}": {
+      "description": "Private bookmarked posts and videos, optionally grouped into collections."
+    },
+    "users/{userId}/collections/{collectionId}": {
+      "description": "Private saved content folders/collections owned by the user."
+    },
+    "users/{userId}/drafts/{draftId}": {
+      "description": "Private saved post/video drafts."
+    },
+    "users/{userId}/hiddenPosts/{postId}": {
+      "description": "Posts hidden from the user's feed."
+    },
+    "users/{userId}/blockedUsers/{blockedUid}": {
+      "description": "Users blocked by this account."
+    },
+    "users/{userId}/restrictedUsers/{restrictedUid}": {
+      "description": "Users restricted by this account."
+    },
+    "users/{userId}/notifications/{notificationId}": {
+      "description": "Real-time notifications (FRIEND_REQUEST, FRIEND_ACCEPTED, LIKE, COMMENT, REPLY, MENTION, MESSAGE, INVITE, ANNOUNCEMENT, FOLLOW, SHARE)."
+    },
+    "publicProfiles/{userId}": {
+      "description": "Safe non-PII public profile mirror for search, explore, friend suggestions, and creator cards."
+    },
+    "friendRequests/{requestId}": {
+      "description": "Pending/accepted/rejected friend requests (ID: fromUid_toUid)."
+    },
+    "socialPosts/{postId}": {
+      "description": "Unified social feed posts, short videos, regular videos, shared posts, and interactive polls with audience control (PUBLIC, FRIENDS, PRIVATE)."
+    },
+    "socialPosts/{postId}/comments/{commentId}": {
+      "description": "Comments and nested replies on social posts and videos."
+    },
+    "stories/{storyId}": {
+      "description": "24-hour expiring photo and video stories with reactions and privacy settings."
+    },
+    "superAdmins/{userId}": {
+      "description": "Server-verified Super Admin roster (client write forbidden)."
+    },
+    "communities/{communityId}": {
+      "description": "Public or Private community metadata (visibility: PRIVATE | PUBLIC, joinApprovalRequired)."
+    },
+    "communities/{communityId}/secrets/{secretDocId}": {
+      "description": "Owner-only access secrets (plain inviteCode & passcode)."
+    },
+    "communities/{communityId}/members/{memberUid}": {
+      "description": "Verified membership roster (OWNER, ADMIN, CO_ADMIN, MODERATOR, MEMBER)."
+    },
+    "communities/{communityId}/joinRequests/{requesterUid}": {
+      "description": "Pending membership approval requests for approval-gated communities."
+    },
+    "communities/{communityId}/posts/{postId}": {
+      "description": "Community feed posts (TEXT, PHOTO, VIDEO, POLL, ANNOUNCEMENT, AI_ART)."
+    },
+    "communities/{communityId}/posts/{postId}/comments/{commentId}": {
+      "description": "Community post comments and replies."
+    },
+    "communities/{communityId}/messages/{messageId}": {
+      "description": "Real-time community group chat messages."
+    },
+    "accessKeys/{keyHash}": {
+      "description": "SHA-256 hash-keyed invitation & passcode verification records (non-enumerable)."
+    },
+    "privateChats/{chatId}": {
+      "description": "1-on-1 and Group personal conversations, including message requests. Strictly participant-only."
+    },
+    "privateChats/{chatId}/messages/{messageId}": {
+      "description": "Real-time personal & group messages with edit/delete, replies, reactions, and media."
+    },
+    "reports/{reportId}": {
+      "description": "Safety reports for users, posts, videos, messages, and communities."
+    },
+    "globalAnnouncements/{announcementId}": {
+      "description": "Super Admin global notices broadcast to all users."
+    },
+    "appConfig/{docId}": {
+      "description": "Global platform settings and in-app update release configuration (latestVersionCode, latestVersionName, minSupportedVersionCode, updateDownloadUrl, updateReleaseNotes, forceUpdate) controlled by Super Admin."
+    },
+    "adminAuditLogs/{logId}": {
+      "description": "Immutable append-only Super Admin audit trail."
+    }
+  }
+}

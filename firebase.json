@@ -1,0 +1,12 @@
+{
+  "firestore": {
+    "database": "ai-studio-android-circlepr-0bdb03ee-3d7f-4d4c-a513-9ff9f22ba92c",
+    "rules": "firestore.rules"
+  },
+  "emulators": {
+    "firestore": {
+      "host": "127.0.0.1",
+      "port": 8085
+    }
+  }
+}

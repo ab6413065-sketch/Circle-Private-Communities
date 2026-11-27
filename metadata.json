@@ -1,0 +1,6 @@
+{
+  "name": "Circle",
+  "description": "Circle – Private Communities. Your People. Your Private Space. Private communities, real-time messaging, media sharing, AI artwork studio, and Super Admin governance.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
