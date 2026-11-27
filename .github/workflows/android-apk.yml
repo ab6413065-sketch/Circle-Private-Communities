@@ -24,21 +24,11 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Cache Fixed Debug Keystore
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: fixed-android-debug-keystore-v1
-
       - name: Build APK
         run: |
-          mkdir -p ~/.android
-          if [ ! -f ~/.android/debug.keystore ]; then
-            keytool -genkey -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          fi
-          echo "=== COPY THIS SHA1 FOR FIREBASE ==="
-          keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | grep "SHA1:"
-          echo "==================================="
+          echo "=== COPY THIS REAL SHA1 FOR FIREBASE ==="
+          keytool -list -v -keystore app/circle-release.keystore -alias circlekey -storepass circle123 -keypass circle123 | grep "SHA1:"
+          echo "========================================"
           gradle wrapper --gradle-version 9.3.1
           chmod +x gradlew
           ./gradlew assembleDebug
@@ -48,4 +38,3 @@ jobs:
         with:
           name: app-debug
           path: "**/app/build/outputs/apk/debug/*.apk"
-          
