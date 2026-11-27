@@ -152,10 +152,10 @@ fun onGoogleSignInClicked(
             }
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            onAuthError("Cancelled/Error: ${e.message ?: "No credentials available (Check SHA-1 & Web Client ID)"}")
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign in failed. Please try again.")
+            onAuthError("Error (${e.javaClass.simpleName}): ${e.localizedMessage ?: "Sign in failed."}")
         }
     }
 }
