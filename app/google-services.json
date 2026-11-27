@@ -38,6 +38,14 @@
           }
         },
         {
+          "client_id": "651609178498-s6gcuu4i2ukeprbh65aij5893a4c8n6b.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.circle.vxkpmr",
+            "certificate_hash": "7b638a8d7f6b79d75b323f2a58ef98ceec6b98e0"
+          }
+        },
+        {
           "client_id": "651609178498-ie8s4hfjcmhne8fjm4cgmp3g5vuq9gvm.apps.googleusercontent.com",
           "client_type": 3
         }
