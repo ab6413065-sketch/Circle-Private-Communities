@@ -18,8 +18,9 @@ private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
-        if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
+        if (!FirebaseInitHelper.ensureInitialized(context)) {
+            Log.e(TAG, "Skipping Firebase App Check setup: Default FirebaseApp is not initialized.")
+            return
         }
 
         if (BuildConfig.DEBUG) {

@@ -18,6 +18,7 @@ class CircleFirebaseMessagingService : FirebaseMessagingService() {
         CircleNotificationManager.saveCachedFcmToken(applicationContext, token)
 
         runCatching {
+            if (!FirebaseInitHelper.ensureInitialized(applicationContext)) return
             val uid = Firebase.auth.currentUser?.uid ?: return
             val databaseId = getString(R.string.firestore_database_id)
             val db = FirebaseFirestore.getInstance(FirebaseApp.getInstance(), databaseId)

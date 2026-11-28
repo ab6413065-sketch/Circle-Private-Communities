@@ -60,6 +60,7 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import com.example.R
+import com.example.core.FirebaseInitHelper
 import com.example.ui.components.CircleLogoMark
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -105,6 +106,10 @@ fun attemptAutoSignIn(
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope
 ) {
+    if (!FirebaseInitHelper.ensureInitialized(context)) {
+        onUnauthenticated()
+        return
+    }
     val alreadySignedIn = runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)
     if (alreadySignedIn) {
         onAuthSuccess()
@@ -121,6 +126,13 @@ fun onGoogleSignInClicked(
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {}
 ) {
+    if (!FirebaseInitHelper.ensureInitialized(context)) {
+        val diagnostic = FirebaseInitHelper.getInitializationDiagnostic(context)
+        Log.e("Auth", diagnostic)
+        onAuthError(diagnostic)
+        return
+    }
+
     val serverClientId = resolveWebClientId(context)
     if (serverClientId.isBlank()) {
         onAuthError("Google Sign-In configuration error: Web Client ID is empty")
@@ -157,9 +169,19 @@ fun onGoogleSignInClicked(
                     onAuthError("Google Sign-In returned an empty ID token.")
                     return@launch
                 }
+                if (!FirebaseInitHelper.ensureInitialized(context)) {
+                    val diagnostic = FirebaseInitHelper.getInitializationDiagnostic(context)
+                    Log.e("Auth", diagnostic)
+                    onAuthError(diagnostic)
+                    return@launch
+                }
                 val firebaseCredential = GoogleAuthProvider.getCredential(idToken, null)
-                Firebase.auth.signInWithCredential(firebaseCredential).await()
-                onAuthSuccess()
+                val authResult = Firebase.auth.signInWithCredential(firebaseCredential).await()
+                if (authResult.user != null || Firebase.auth.currentUser != null) {
+                    onAuthSuccess()
+                } else {
+                    onAuthError("Firebase Authentication did not return an active user session. Please try again.")
+                }
             } else {
                 val msg = "Unexpected credential type: ${credential.type}"
                 Log.e("Auth", msg)
@@ -200,7 +222,7 @@ fun performSecureSignOut(
             } catch (e: Exception) {
                 Log.w("Auth", "Failed to clear credential state: ${e.message}")
             } finally {
-                Firebase.auth.signOut()
+                runCatching { Firebase.auth.signOut() }
                 onSignOutComplete()
             }
         }
@@ -210,16 +232,19 @@ fun performSecureSignOut(
 @Composable
 fun AuthScreen(
     pendingInviteCode: String? = null,
+    initialErrorMessage: String? = null,
     onAuthSuccess: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
     var isLoading by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var errorMessage by remember(initialErrorMessage) { mutableStateOf(initialErrorMessage) }
 
     LaunchedEffect(Unit) {
-        if (runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)) {
+        if (FirebaseInitHelper.ensureInitialized(context) &&
+            runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)
+        ) {
             onAuthSuccess()
         }
     }

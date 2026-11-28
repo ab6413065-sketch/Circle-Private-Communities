@@ -57,6 +57,7 @@ import androidx.navigation.navArgument
 import com.example.core.AppUpdateManager
 import com.example.core.AppUpdateState
 import com.example.core.CircleNotificationManager
+import com.example.core.FirebaseInitHelper
 import com.example.core.ThemePreferenceState
 import com.example.core.ThemePreferences
 import com.example.core.configureAppCheck
@@ -79,7 +80,6 @@ import com.example.ui.theme.CircleThemeAccent
 import com.example.ui.video.VideoFeedScreen
 import com.example.ui.viewmodel.CircleViewModel
 import com.google.firebase.Firebase
-import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
@@ -110,7 +110,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        // CRITICAL: Configure App Check before setContent or any Firebase SDK calls.
+        // CRITICAL: Ensure FirebaseApp and App Check are initialized before setContent or any Firebase SDK calls.
+        FirebaseInitHelper.ensureInitialized(applicationContext)
         configureAppCheck(this, intent)
         CircleNotificationManager.createNotificationChannels(this)
         deepLinkInviteCode = extractInviteCode(intent)
@@ -197,23 +198,23 @@ private fun CircleRoot(
     onToggleReducedMotion: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
-    val firebaseReady = remember(context) {
-        try {
-            if (FirebaseApp.getApps(context).isEmpty()) {
-                FirebaseApp.initializeApp(context) != null
-            } else {
-                true
-            }
-        } catch (_: Throwable) {
-            false
-        }
+    var firebaseReady by remember(context) {
+        mutableStateOf(FirebaseInitHelper.ensureInitialized(context))
     }
 
     if (!firebaseReady) {
+        val initError = remember(context) {
+            FirebaseInitHelper.getInitializationDiagnostic(context)
+        }
         CircleAmbientBackground {
             AuthScreen(
                 pendingInviteCode = pendingInviteCode,
-                onAuthSuccess = {}
+                initialErrorMessage = initError,
+                onAuthSuccess = {
+                    if (FirebaseInitHelper.ensureInitialized(context)) {
+                        firebaseReady = true
+                    }
+                }
             )
         }
         return
