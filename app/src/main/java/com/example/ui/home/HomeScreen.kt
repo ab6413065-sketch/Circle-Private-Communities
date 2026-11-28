@@ -82,7 +82,9 @@ import com.example.ui.components.CircleInlineVideoPlayer
 import com.example.ui.components.CircleLogoMark
 import com.example.ui.components.CircleMediaImage
 import com.example.ui.components.GlassCard
+import com.example.ui.components.MultiStoryViewerDialog
 import com.example.ui.components.RolePill
+import com.example.ui.components.StoryAvatarWithRing
 import com.example.ui.components.UnifiedCommentsBottomSheet
 import com.example.ui.components.UnifiedPostCard
 import com.example.ui.components.UserAvatar
@@ -104,7 +106,9 @@ fun HomeScreen(
     onNavigateToCreate: (Int) -> Unit
 ) {
     val unifiedFeed by viewModel.unifiedFeedState.collectAsStateWithLifecycle()
-    val stories by viewModel.storiesState.collectAsStateWithLifecycle()
+    val storyGroups by viewModel.storyGroupsState.collectAsStateWithLifecycle()
+    val storyGroupsByAuthor by viewModel.activeStoryGroupsByAuthorState.collectAsStateWithLifecycle()
+    val userProfileState by viewModel.userProfileState.collectAsStateWithLifecycle()
     val membershipsState by viewModel.membershipsState.collectAsStateWithLifecycle()
     val savedPostsState by viewModel.savedPostsState.collectAsStateWithLifecycle()
     val announcementsState by viewModel.globalAnnouncementsState.collectAsStateWithLifecycle()
@@ -114,6 +118,11 @@ fun HomeScreen(
     val privateChatsState by viewModel.privateChatsState.collectAsStateWithLifecycle()
     val unreadNotifCount by viewModel.unreadNotificationsCount.collectAsStateWithLifecycle()
 
+    val myProfile = (userProfileState as? UiState.Success)?.data
+    val myStoryGroup = storyGroupsByAuthor[viewModel.currentUserId]
+    val otherStoryGroups = remember(storyGroups, viewModel.currentUserId) {
+        storyGroups.filter { it.authorId != viewModel.currentUserId }
+    }
     val memberships = (membershipsState as? UiState.Success)?.data ?: emptyList()
     val savedIds = (savedPostsState as? UiState.Success)?.data?.map { it.postId }?.toSet() ?: emptySet()
     val announcements = (announcementsState as? UiState.Success)?.data ?: emptyList()
@@ -128,7 +137,7 @@ fun HomeScreen(
     var showNotificationsSheet by remember { mutableStateOf(false) }
     var showSearchSheet by remember { mutableStateOf(false) }
     var activeCommentItem by remember { mutableStateOf<UnifiedFeedItem?>(null) }
-    var viewingStory by remember { mutableStateOf<StoryItem?>(null) }
+    var viewingStoryAuthorId by remember { mutableStateOf<String?>(null) }
 
     val filteredFeed = remember(unifiedFeed, selectedFilter, friendUidSet, followingUidSet, viewModel.currentUserId) {
         when (selectedFilter) {
@@ -140,25 +149,25 @@ fun HomeScreen(
         }
     }
 
-    if (viewingStory != null) {
-        StoryViewerDialog(
-            story = viewingStory!!,
+    val activeViewingGroup = viewingStoryAuthorId?.let { storyGroupsByAuthor[it] }
+    if (activeViewingGroup != null) {
+        MultiStoryViewerDialog(
+            group = activeViewingGroup,
             currentUserId = viewModel.currentUserId,
-            onViewed = { viewModel.markStoryViewed(viewingStory!!) },
-            onReact = { emoji -> viewModel.reactToStory(viewingStory!!, emoji) },
-            onReplyMessage = {
-                val s = viewingStory!!
-                viewingStory = null
-                if (s.authorId != viewModel.currentUserId) {
-                    viewModel.openPrivateChatWith(s.authorId, s.authorName) { chatId -> onOpenPrivateChat(chatId) }
+            onViewed = { story -> viewModel.markStoryViewed(story) },
+            onReact = { story, emoji -> viewModel.reactToStory(story, emoji) },
+            onReplyMessage = { story ->
+                viewingStoryAuthorId = null
+                if (story.authorId != viewModel.currentUserId) {
+                    viewModel.openPrivateChatWith(story.authorId, story.authorName) { chatId -> onOpenPrivateChat(chatId) }
                 }
             },
-            onDelete = {
-                viewModel.deleteStory(viewingStory!!.id)
-                viewingStory = null
-            },
-            onDismiss = { viewingStory = null }
+            onDelete = { story -> viewModel.deleteStory(story.id) },
+            onAddStory = { onNavigateToCreate(5) },
+            onDismiss = { viewingStoryAuthorId = null }
         )
+    } else if (viewingStoryAuthorId != null) {
+        LaunchedEffect(viewingStoryAuthorId) { viewingStoryAuthorId = null }
     }
 
     if (activeCommentItem != null) {
@@ -280,6 +289,7 @@ fun HomeScreen(
             val isFriend = friendUidSet.contains(person.userId)
             val isFollowing = followingUidSet.contains(person.userId)
             val reqPending = outgoingReqToUids.contains(person.userId)
+            val personStoryGroup = storyGroupsByAuthor[person.userId]
             UserProfilePreviewDialog(
                 profile = person,
                 isFriend = isFriend,
@@ -300,7 +310,16 @@ fun HomeScreen(
                 onReport = {
                     previewPerson = null
                     reportPerson = person
-                }
+                },
+                hasActiveStory = personStoryGroup != null && personStoryGroup.stories.isNotEmpty(),
+                hasUnseenStory = personStoryGroup?.hasUnseen == true,
+                onViewStory = if (personStoryGroup != null && personStoryGroup.stories.isNotEmpty()) {
+                    {
+                        previewPerson = null
+                        showSearchSheet = false
+                        viewingStoryAuthorId = person.userId
+                    }
+                } else null
             )
         }
 
@@ -401,7 +420,22 @@ fun HomeScreen(
                                                         modifier = Modifier.fillMaxWidth().padding(12.dp),
                                                         verticalAlignment = Alignment.CenterVertically
                                                     ) {
-                                                        UserAvatar(person.displayName, person.avatarData, size = 44.dp, online = person.online, profileFrame = person.profileFrame)
+                                                        val personStory = storyGroupsByAuthor[person.userId]
+                                                        StoryAvatarWithRing(
+                                                            displayName = person.displayName,
+                                                            avatarData = person.avatarData,
+                                                            size = 44.dp,
+                                                            hasActiveStory = personStory != null && personStory.stories.isNotEmpty(),
+                                                            hasUnseenStory = personStory?.hasUnseen == true,
+                                                            online = person.online,
+                                                            profileFrame = person.profileFrame,
+                                                            onClick = if (personStory != null && personStory.stories.isNotEmpty()) {
+                                                                {
+                                                                    showSearchSheet = false
+                                                                    viewingStoryAuthorId = person.userId
+                                                                }
+                                                            } else null
+                                                        )
                                                         Spacer(Modifier.width(10.dp))
                                                         Column(modifier = Modifier.weight(1f)) {
                                                             Text(person.displayName, style = MaterialTheme.typography.titleSmall)
@@ -567,58 +601,141 @@ fun HomeScreen(
             }
         }
 
-        // 24-Hour Stories Row
+        // 24-Hour Stories Row (Grouped per user, live seen/unseen rings)
         item {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(vertical = 4.dp)
             ) {
-                item {
+                // Current user's Story slot (shows own active story ring + quick '+' add badge)
+                item(key = "your_story_slot") {
+                    val hasMyActiveStory = myStoryGroup != null && myStoryGroup.stories.isNotEmpty()
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .width(68.dp)
-                            .clickable { onNavigateToCreate(5) }
+                            .width(72.dp)
+                            .clickable {
+                                if (hasMyActiveStory) {
+                                    viewingStoryAuthorId = viewModel.currentUserId
+                                } else {
+                                    onNavigateToCreate(5)
+                                }
+                            }
                             .testTag("add_story_button")
                     ) {
                         Box(
-                            modifier = Modifier
-                                .size(60.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer)
-                                .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape),
+                            modifier = Modifier.size(64.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = "Add Story", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+                            if (hasMyActiveStory) {
+                                StoryAvatarWithRing(
+                                    displayName = myProfile?.displayName ?: myStoryGroup!!.authorName,
+                                    avatarData = myProfile?.avatarData ?: myStoryGroup!!.authorAvatarData,
+                                    size = 54.dp,
+                                    hasActiveStory = true,
+                                    hasUnseenStory = myStoryGroup!!.hasUnseen,
+                                    ringWidth = 2.5.dp,
+                                    ringPadding = 2.5.dp
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(60.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primaryContainer)
+                                        .border(2.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (myProfile != null) {
+                                        UserAvatar(myProfile.displayName, myProfile.avatarData, size = 56.dp)
+                                    } else {
+                                        Icon(Icons.Default.Add, contentDescription = "Add Story", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+                                    }
+                                }
+                            }
+                            // Quick '+' button to always allow posting a new story
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary,
+                                border = BorderStroke(2.dp, MaterialTheme.colorScheme.surface),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .size(22.dp)
+                                    .clickable { onNavigateToCreate(5) }
+                                    .testTag("add_story_plus_badge")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Default.Add,
+                                        contentDescription = "Add Story",
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
                         }
                         Spacer(Modifier.height(4.dp))
-                        Text("Your Story", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = if (hasMyActiveStory) "Your Story" else "Add Story",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (hasMyActiveStory) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
-                items(stories, key = { it.id }) { story ->
-                    val seen = story.viewerUids.contains(viewModel.currentUserId)
-                    val ringBrush = if (seen) {
-                        Brush.linearGradient(listOf(MaterialTheme.colorScheme.outline, MaterialTheme.colorScheme.outline))
-                    } else {
-                        Brush.linearGradient(listOf(MidnightIndigo, ChampagneGoldBright, RoyalEmeraldBright))
-                    }
+                // Friends, followed, and public users grouped 1 item per author
+                items(otherStoryGroups, key = { it.authorId }) { group ->
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .width(68.dp)
-                            .clickable { viewingStory = story }
+                            .width(72.dp)
+                            .clickable { viewingStoryAuthorId = group.authorId }
+                            .testTag("story_tray_user_${group.authorId}")
                     ) {
                         Box(
-                            modifier = Modifier
-                                .size(60.dp)
-                                .clip(CircleShape)
-                                .border(2.5.dp, ringBrush, CircleShape)
-                                .padding(3.dp)
+                            modifier = Modifier.size(64.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            UserAvatar(story.authorName, story.authorAvatarData, size = 54.dp)
+                            StoryAvatarWithRing(
+                                displayName = group.authorName,
+                                avatarData = group.authorAvatarData,
+                                size = 54.dp,
+                                hasActiveStory = true,
+                                hasUnseenStory = group.hasUnseen,
+                                ringWidth = 2.5.dp,
+                                ringPadding = 2.5.dp
+                            )
+                            if (group.stories.size > 1) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (group.hasUnseen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.surface),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .size(20.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "${group.stories.size}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (group.hasUnseen) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
                         }
                         Spacer(Modifier.height(4.dp))
-                        Text(story.authorName.substringBefore(" "), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = group.authorName.substringBefore(" "),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (group.hasUnseen) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (group.hasUnseen) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -691,6 +808,8 @@ fun HomeScreen(
                 val canMod = item.communityId != null && memberships.any {
                     it.communityId == item.communityId && it.role in listOf("OWNER", "ADMIN", "CO_ADMIN", "MODERATOR")
                 }
+                val authorStoryGroup = storyGroupsByAuthor[item.authorId]
+                val authorHasStory = authorStoryGroup != null && authorStoryGroup.stories.isNotEmpty()
                 UnifiedPostCard(
                     item = item,
                     currentUserId = viewModel.currentUserId,
@@ -758,148 +877,13 @@ fun HomeScreen(
                             reason = reason
                         )
                     },
-                    onMessageToast = { viewModel.showMessage(it) }
+                    onMessageToast = { viewModel.showMessage(it) },
+                    authorHasActiveStory = authorHasStory,
+                    authorHasUnseenStory = authorStoryGroup?.hasUnseen == true,
+                    onAuthorAvatarClick = if (authorHasStory) {
+                        { viewingStoryAuthorId = item.authorId }
+                    } else null
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun StoryViewerDialog(
-    story: StoryItem,
-    currentUserId: String,
-    onViewed: () -> Unit,
-    onReact: (String) -> Unit,
-    onReplyMessage: () -> Unit,
-    onDelete: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val hasImageMedia = !story.mediaData.isNullOrBlank()
-    LaunchedEffect(story.id) { onViewed() }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF070A12)) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                val isVideoStory = story.mediaType == "VIDEO" || !story.videoUrl.isNullOrBlank()
-                if (isVideoStory && !story.videoUrl.isNullOrBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(vertical = 84.dp, horizontal = 12.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircleInlineVideoPlayer(
-                            videoUrl = story.videoUrl,
-                            thumbnailBase64 = story.mediaData,
-                            defaultAspectRatio = 9f / 16f,
-                            cornerRadius = 18.dp,
-                            autoPlay = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                } else if (hasImageMedia) {
-                    CircleMediaImage(
-                        source = story.mediaData,
-                        contentDescription = "Story image",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Brush.linearGradient(listOf(Color(0xFF141E42), Color(0xFF283E7A), Color(0xFF183633)))),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = story.caption.ifBlank { "CIRCLE Story" },
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = Color.White,
-                            modifier = Modifier.padding(32.dp)
-                        )
-                    }
-                }
-
-                // Top Header Overlay
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.TopCenter)
-                        .background(Color.Black.copy(alpha = 0.45f))
-                        .padding(horizontal = 16.dp, vertical = 18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        UserAvatar(story.authorName, story.authorAvatarData, size = 38.dp)
-                        Column {
-                            Text(story.authorName, color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Text(
-                                "${formatTimestampShort(story.createdAt)} · ${story.audience}",
-                                color = Color.White.copy(alpha = 0.78f),
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        }
-                    }
-                    Row {
-                        if (story.authorId == currentUserId) {
-                            IconButton(onClick = onDelete) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete story", tint = Color.White)
-                            }
-                        }
-                        IconButton(onClick = onDismiss) {
-                            Icon(Icons.Default.Close, contentDescription = "Close story", tint = Color.White)
-                        }
-                    }
-                }
-
-                // Bottom Overlay
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.BottomCenter)
-                        .background(Color.Black.copy(alpha = 0.62f))
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (story.caption.isNotBlank() && (hasImageMedia || !story.videoUrl.isNullOrBlank())) {
-                        Text(story.caption, color = Color.White, style = MaterialTheme.typography.bodyMedium)
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(Icons.Default.Visibility, contentDescription = null, tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(16.dp))
-                            Text("${story.viewerUids.size} views", color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall)
-                        }
-                        if (story.authorId != currentUserId) {
-                            TextButton(onClick = onReplyMessage) {
-                                Text("Reply in Chat", color = ChampagneGoldBright)
-                            }
-                        }
-                    }
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.18f))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly
-                    ) {
-                        listOf("❤️", "🔥", "👏", "😂", "😮").forEach { emoji ->
-                            Surface(
-                                shape = CircleShape,
-                                color = Color.White.copy(alpha = 0.14f),
-                                modifier = Modifier.clickable { onReact(emoji) }
-                            ) {
-                                Text(emoji, fontSize = 20.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
-                            }
-                        }
-                    }
-                }
             }
         }
     }

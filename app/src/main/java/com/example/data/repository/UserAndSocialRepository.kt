@@ -22,6 +22,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -628,10 +629,21 @@ class UserAndSocialRepository(private val db: FirebaseFirestore) {
         db.collection("users").document(uid).update(updates).await()
     }
 
-    suspend fun fetchAppSettingsOnce(): Result<AppSettings> = runCatching {
-        val snap = db.collection("appConfig").document("global").get().await()
-        snap.toObject(AppSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+    data class AppSettingsFetchResult(
+        val settings: AppSettings,
+        val existsInRemote: Boolean
+    )
+
+    suspend fun fetchAppSettingsOnce(preferServer: Boolean = false): Result<AppSettingsFetchResult> = runCatching {
+        val docRef = db.collection("appConfig").document("global")
+        val snap = if (preferServer) {
+            docRef.get(Source.SERVER).await()
+        } else {
+            docRef.get().await()
+        }
+        val parsed = snap.toObject(AppSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             ?: AppSettings()
+        AppSettingsFetchResult(settings = parsed, existsInRemote = snap.exists())
     }
 
     suspend fun setAccountDeactivated(deactivated: Boolean): Result<Unit> = runCatching {

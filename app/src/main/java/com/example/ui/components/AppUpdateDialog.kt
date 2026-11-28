@@ -209,45 +209,75 @@ fun AppUpdateDialog(
                     }
                 }
 
-                if (info.downloadUrl.isNotBlank()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                if (info.hasValidDownloadUrl) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = "Opens official release page safely in your browser.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(
-                            onClick = {
-                                clipboard.setText(AnnotatedString(info.downloadUrl))
-                                onLinkCopied?.invoke()
-                            },
-                            modifier = Modifier.size(36.dp)
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.ContentCopy,
-                                contentDescription = "Copy update link",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "How to install this update:",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(info.downloadUrl))
+                                        onLinkCopied?.invoke()
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("app_update_copy_link_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ContentCopy,
+                                        contentDescription = "Copy update link",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "1. Tap Update Now to download the latest APK in your browser.\n" +
+                                    "2. Open the downloaded APK file from your Downloads notification.\n" +
+                                    "3. If Android asks, allow \"Install unknown apps\" for your browser, then confirm Install.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
                 } else {
-                    Text(
-                        text = "Download the latest Circle release from your app store or official release channel.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "No valid HTTPS download link is configured for this release yet. Please check the official Circle release channel or ask the administrator to publish a download URL.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
                 }
             }
         },
         confirmButton = {
             Button(
                 onClick = onUpdateNow,
+                enabled = info.hasValidDownloadUrl,
                 modifier = Modifier
                     .height(48.dp)
                     .testTag("app_update_now_button")
@@ -258,7 +288,13 @@ fun AppUpdateDialog(
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.update_now_action))
+                Text(
+                    if (info.hasValidDownloadUrl) {
+                        stringResource(R.string.update_now_action)
+                    } else {
+                        "Link Unavailable"
+                    }
+                )
             }
         },
         dismissButton = if (!info.isMandatory) {

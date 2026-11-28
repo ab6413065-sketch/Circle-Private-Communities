@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import android.util.Log
 import com.example.core.CloudStorageUploader
 import com.example.core.OperationType
 import com.example.core.handleFirestoreError
@@ -13,18 +14,21 @@ import com.example.data.model.SavedCollection
 import com.example.data.model.SocialPost
 import com.example.data.model.StoryItem
 import com.example.data.model.UserProfile
+import com.example.data.model.isActiveAt
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
 import java.util.Date
+import java.util.concurrent.ConcurrentHashMap
 
 class SocialGraphAndFeedRepository(private val db: FirebaseFirestore) {
 
@@ -295,7 +299,7 @@ class SocialGraphAndFeedRepository(private val db: FirebaseFirestore) {
     fun observePublicStories(): Flow<List<StoryItem>> = callbackFlow {
         val reg = db.collection("stories")
             .whereEqualTo("audience", "PUBLIC")
-            .limit(40)
+            .limit(120)
             .addSnapshotListener { snap, err ->
                 if (err != null) {
                     close(handleFirestoreError(err, OperationType.LIST, "stories/public"))
@@ -305,7 +309,7 @@ class SocialGraphAndFeedRepository(private val db: FirebaseFirestore) {
                 val list = (snap?.documents?.mapNotNull {
                     it.toObject(StoryItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 } ?: emptyList())
-                    .filter { (it.expiresAt?.seconds ?: Long.MAX_VALUE) > nowSec }
+                    .filter { it.isActiveAt(nowSec) }
                     .sortedByDescending { it.createdAt?.seconds ?: 0L }
                 trySend(list)
             }
@@ -315,7 +319,7 @@ class SocialGraphAndFeedRepository(private val db: FirebaseFirestore) {
     fun observeMyStories(uid: String): Flow<List<StoryItem>> = callbackFlow {
         val reg = db.collection("stories")
             .whereEqualTo("authorId", uid)
-            .limit(15)
+            .limit(30)
             .addSnapshotListener { snap, err ->
                 if (err != null) {
                     close(handleFirestoreError(err, OperationType.LIST, "stories/mine"))
@@ -325,11 +329,82 @@ class SocialGraphAndFeedRepository(private val db: FirebaseFirestore) {
                 val list = (snap?.documents?.mapNotNull {
                     it.toObject(StoryItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 } ?: emptyList())
-                    .filter { (it.expiresAt?.seconds ?: Long.MAX_VALUE) > nowSec }
+                    .filter { it.isActiveAt(nowSec) }
                     .sortedByDescending { it.createdAt?.seconds ?: 0L }
                 trySend(list)
             }
         awaitClose { reg.remove() }
+    }
+
+    /**
+     * Real-time observer for active stories authored by the current user's mutual friends
+     * (both FRIENDS-only and PUBLIC audiences) and followed creators (PUBLIC audience).
+     * Each per-author query matches firestore.rules predicates 1:1 without requiring
+     * undeployed composite indexes.
+     */
+    fun observeFriendsAndFollowingStories(
+        friendUids: List<String>,
+        followingUids: List<String>
+    ): Flow<List<StoryItem>> = callbackFlow {
+        val distinctFriends = friendUids.filter { it.isNotBlank() }.distinct().take(40)
+        val friendSet = distinctFriends.toSet()
+        val distinctFollowingOnly = followingUids
+            .filter { it.isNotBlank() && !friendSet.contains(it) }
+            .distinct()
+            .take(30)
+
+        trySend(emptyList())
+        if (distinctFriends.isEmpty() && distinctFollowingOnly.isEmpty()) {
+            awaitClose { }
+            return@callbackFlow
+        }
+
+        val buckets = ConcurrentHashMap<String, List<StoryItem>>()
+        val registrations = mutableListOf<ListenerRegistration>()
+
+        fun emitCombined() {
+            val nowSec = System.currentTimeMillis() / 1000L
+            val merged = buckets.values
+                .flatten()
+                .distinctBy { it.id }
+                .filter { it.isActiveAt(nowSec) }
+                .sortedByDescending { it.createdAt?.seconds ?: 0L }
+            trySend(merged)
+        }
+
+        fun attachStoryQuery(bucketKey: String, authorUid: String, audience: String) {
+            val reg = db.collection("stories")
+                .whereEqualTo("authorId", authorUid)
+                .whereEqualTo("audience", audience)
+                .limit(20)
+                .addSnapshotListener { snap, err ->
+                    if (err != null) {
+                        Log.w("CircleStories", "Story listener [$bucketKey] skipped: ${err.message}")
+                        buckets.remove(bucketKey)
+                        emitCombined()
+                        return@addSnapshotListener
+                    }
+                    val nowSec = System.currentTimeMillis() / 1000L
+                    val items = (snap?.documents?.mapNotNull {
+                        it.toObject(StoryItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    } ?: emptyList()).filter { it.isActiveAt(nowSec) }
+                    buckets[bucketKey] = items
+                    emitCombined()
+                }
+            registrations.add(reg)
+        }
+
+        distinctFriends.forEach { friendUid ->
+            attachStoryQuery("fr_friends_$friendUid", friendUid, "FRIENDS")
+            attachStoryQuery("fr_public_$friendUid", friendUid, "PUBLIC")
+        }
+        distinctFollowingOnly.forEach { followUid ->
+            attachStoryQuery("fl_public_$followUid", followUid, "PUBLIC")
+        }
+
+        awaitClose {
+            registrations.forEach { runCatching { it.remove() } }
+        }
     }
 
     suspend fun createStory(
@@ -345,17 +420,18 @@ class SocialGraphAndFeedRepository(private val db: FirebaseFirestore) {
         if (mediaType == "VIDEO" && safeVideoUrl == null) {
             throw IllegalArgumentException("Story video must be uploaded to cloud storage before sharing.")
         }
+        val normalizedAudience = if (audience.uppercase() == "FRIENDS") "FRIENDS" else "PUBLIC"
         val expiresAt = Timestamp(Date(System.currentTimeMillis() + 86_400_000L))
         db.collection("stories").add(
             hashMapOf(
                 "authorId" to uid,
-                "authorName" to profile.displayName,
+                "authorName" to profile.displayName.ifBlank { "Circle Member" },
                 "authorAvatarData" to profile.avatarData,
                 "mediaData" to mediaData,
                 "videoUrl" to safeVideoUrl,
                 "mediaType" to mediaType,
                 "caption" to caption.trim().take(280),
-                "audience" to audience,
+                "audience" to normalizedAudience,
                 "viewerUids" to emptyList<String>(),
                 "reactions" to emptyMap<String, String>(),
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -369,10 +445,12 @@ class SocialGraphAndFeedRepository(private val db: FirebaseFirestore) {
 
     suspend fun markStoryViewed(story: StoryItem) {
         val uid = Firebase.auth.currentUser?.uid ?: return
-        if (story.viewerUids.contains(uid)) return
+        if (story.id.isBlank() || story.authorId == uid || story.viewerUids.contains(uid)) return
         runCatching {
-            val updated = (story.viewerUids + uid).distinct()
-            db.collection("stories").document(story.id).update("viewerUids", updated).await()
+            db.collection("stories")
+                .document(story.id)
+                .update("viewerUids", FieldValue.arrayUnion(uid))
+                .await()
         }
     }
 

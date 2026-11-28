@@ -44,6 +44,8 @@ import com.example.data.model.UiState
 import com.example.data.model.UnifiedFeedItem
 import com.example.data.model.UserMembership
 import com.example.data.model.UserProfile
+import com.example.data.model.UserStoryGroup
+import com.example.data.model.isActiveAt
 import com.example.data.model.toUnified
 import com.example.data.repository.AiImageRepository
 import com.example.data.repository.CommunityRepository
@@ -66,7 +68,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -97,6 +101,8 @@ class CircleViewModel(
 
     private val _isSuperAdmin = MutableStateFlow(false)
     val isSuperAdmin: StateFlow<Boolean> = _isSuperAdmin.asStateFlow()
+
+    private val _locallyViewedStoryIds = MutableStateFlow<Set<String>>(emptySet())
 
     private val _homeFeedState = MutableStateFlow<UiState<List<CommunityPost>>>(UiState.Loading)
     val homeFeedState: StateFlow<UiState<List<CommunityPost>>> = _homeFeedState.asStateFlow()
@@ -233,14 +239,104 @@ class CircleViewModel(
             .catch { unwrapAndRethrowIfPureCancel(it, "mySocialPosts"); emit(emptyList()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
+    private val friendsAndFollowingStoriesFlow: Flow<List<StoryItem>> =
+        combine(friendsState, followingState) { frState, flState ->
+            val friendUids = ((frState as? UiState.Success)?.data ?: emptyList())
+                .map { it.friendUid.ifBlank { it.id } }
+                .filter { it.isNotBlank() && it != currentUserId }
+                .distinct()
+                .sorted()
+            val followingUids = ((flState as? UiState.Success)?.data ?: emptyList())
+                .map { it.userId.ifBlank { it.id } }
+                .filter { it.isNotBlank() && it != currentUserId }
+                .distinct()
+                .sorted()
+            friendUids to followingUids
+        }
+            .distinctUntilChanged()
+            .flatMapLatest { (friendUids, followingUids) ->
+                socialRepo.observeFriendsAndFollowingStories(friendUids, followingUids)
+                    .catch {
+                        unwrapAndRethrowIfPureCancel(it, "friendsStories")
+                        emit(emptyList())
+                    }
+            }
+
     val storiesState: StateFlow<List<StoryItem>> =
         combine(
+            socialRepo.observeMyStories(currentUserId).catch { unwrapAndRethrowIfPureCancel(it, "myStories"); emit(emptyList()) },
+            friendsAndFollowingStoriesFlow,
             socialRepo.observePublicStories().catch { unwrapAndRethrowIfPureCancel(it, "publicStories"); emit(emptyList()) },
-            socialRepo.observeMyStories(currentUserId).catch { unwrapAndRethrowIfPureCancel(it, "myStories"); emit(emptyList()) }
-        ) { pub, mine ->
-            (mine + pub).distinctBy { it.id }.sortedByDescending { it.createdAt?.seconds ?: 0L }
+            _locallyViewedStoryIds
+        ) { mine, friendsStories, pub, localViewedIds ->
+            val nowSec = System.currentTimeMillis() / 1000L
+            (mine + friendsStories + pub)
+                .distinctBy { it.id }
+                .filter { it.isActiveAt(nowSec) }
+                .map { story ->
+                    if (localViewedIds.contains(story.id) && !story.viewerUids.contains(currentUserId)) {
+                        story.copy(viewerUids = (story.viewerUids + currentUserId).distinct())
+                    } else {
+                        story
+                    }
+                }
+                .sortedByDescending { it.createdAt?.seconds ?: 0L }
         }.flowOn(Dispatchers.Default)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    private val storyClockTickFlow: Flow<Long> = flow {
+        while (true) {
+            emit(System.currentTimeMillis() / 1000L)
+            delay(60_000L)
+        }
+    }
+
+    val storyGroupsState: StateFlow<List<UserStoryGroup>> =
+        combine(storiesState, friendsState, followingState, storyClockTickFlow) { allStories, frState, flState, nowSec ->
+            val friendUids = ((frState as? UiState.Success)?.data ?: emptyList())
+                .map { it.friendUid.ifBlank { it.id } }
+                .filter { it.isNotBlank() }
+                .toSet()
+            val followingUids = ((flState as? UiState.Success)?.data ?: emptyList())
+                .map { it.userId.ifBlank { it.id } }
+                .filter { it.isNotBlank() }
+                .toSet()
+            val socialCircleUids = friendUids + followingUids
+
+            allStories
+                .filter { it.isActiveAt(nowSec) && it.authorId.isNotBlank() }
+                .groupBy { it.authorId }
+                .map { (authorId, rawGroup) ->
+                    // Chronological oldest -> newest for smooth sequential playback
+                    val orderedStories = rawGroup.sortedBy { it.createdAt?.seconds ?: Long.MAX_VALUE }
+                    val newest = orderedStories.last()
+                    val latestSec = orderedStories.maxOfOrNull { it.createdAt?.seconds ?: 0L } ?: 0L
+                    val hasUnseen = if (authorId == currentUserId) {
+                        true
+                    } else {
+                        orderedStories.any { !it.viewerUids.contains(currentUserId) }
+                    }
+                    UserStoryGroup(
+                        authorId = authorId,
+                        authorName = newest.authorName.ifBlank { "Circle Member" },
+                        authorAvatarData = newest.authorAvatarData,
+                        stories = orderedStories,
+                        hasUnseen = hasUnseen,
+                        latestCreatedAtSec = latestSec
+                    )
+                }
+                .sortedWith(
+                    compareByDescending<UserStoryGroup> { it.hasUnseen }
+                        .thenByDescending { socialCircleUids.contains(it.authorId) }
+                        .thenByDescending { it.latestCreatedAtSec }
+                )
+        }.flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val activeStoryGroupsByAuthorState: StateFlow<Map<String, UserStoryGroup>> =
+        storyGroupsState
+            .map { groups -> groups.associateBy { it.authorId } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyMap())
 
     // Unified Home Feed (SocialPosts + Friends SocialPosts + CommunityPosts)
     val unifiedFeedState: StateFlow<List<UnifiedFeedItem>> =
@@ -378,8 +474,8 @@ class CircleViewModel(
         }
         // Automatic startup + real-time version check against Firestore appConfig/global
         viewModelScope.launch {
-            userRepo.fetchAppSettingsOnce().onSuccess { settings ->
-                AppUpdateManager.evaluateSettings(settings)?.let { updateInfo ->
+            userRepo.fetchAppSettingsOnce(preferServer = false).onSuccess { result ->
+                AppUpdateManager.evaluateSettings(result.settings)?.let { updateInfo ->
                     _appUpdateState.value = AppUpdateState.UpdateAvailable(updateInfo)
                 }
             }
@@ -409,26 +505,29 @@ class CircleViewModel(
         if (_appUpdateState.value is AppUpdateState.Checking) return
         viewModelScope.launch {
             _appUpdateState.value = AppUpdateState.Checking
-            userRepo.fetchAppSettingsOnce()
-                .onSuccess { settings ->
-                    val updateInfo = AppUpdateManager.evaluateSettings(settings)
+            userRepo.fetchAppSettingsOnce(preferServer = true)
+                .onSuccess { result ->
+                    val updateInfo = AppUpdateManager.evaluateSettings(result.settings)
                     if (updateInfo != null) {
                         _updatePromptDismissed.value = false
                         _appUpdateState.value = AppUpdateState.UpdateAvailable(updateInfo)
+                    } else if (!result.existsInRemote) {
+                        _appUpdateState.value = AppUpdateState.UpToDate(AppUpdateManager.currentVersionName)
+                        showMessage("Circle v${AppUpdateManager.currentVersionName} (#${AppUpdateManager.currentVersionCode}) — no remote update published yet.")
                     } else {
                         _appUpdateState.value = AppUpdateState.UpToDate(AppUpdateManager.currentVersionName)
-                        showMessage("Circle v${AppUpdateManager.currentVersionName} is up to date.")
+                        showMessage("Circle v${AppUpdateManager.currentVersionName} (#${AppUpdateManager.currentVersionCode}) is up to date.")
                     }
                 }
                 .onFailure {
-                    // Fallback to latest cached settings if offline, never crash or block
+                    // Fallback to latest cached update if already known; otherwise inform user cleanly
                     val cachedInfo = AppUpdateManager.evaluateSettings(appSettingsState.value)
                     if (cachedInfo != null) {
                         _updatePromptDismissed.value = false
                         _appUpdateState.value = AppUpdateState.UpdateAvailable(cachedInfo)
                     } else {
-                        _appUpdateState.value = AppUpdateState.Error("Offline or server unreachable.")
-                        showMessage("Could not reach update server right now. You can continue using Circle offline.")
+                        _appUpdateState.value = AppUpdateState.Error("Offline or update server unreachable.")
+                        showMessage("Could not reach the update server right now. Check your internet connection and try again.")
                     }
                 }
         }
@@ -748,6 +847,10 @@ class CircleViewModel(
     }
 
     fun markStoryViewed(story: StoryItem) {
+        if (story.id.isBlank() || story.authorId == currentUserId) return
+        if (!_locallyViewedStoryIds.value.contains(story.id)) {
+            _locallyViewedStoryIds.value = _locallyViewedStoryIds.value + story.id
+        }
         viewModelScope.launch { socialRepo.markStoryViewed(story) }
     }
 

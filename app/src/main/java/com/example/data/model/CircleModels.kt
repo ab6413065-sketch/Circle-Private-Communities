@@ -181,6 +181,20 @@ data class StoryItem(
     val expiresAt: Timestamp? = null
 )
 
+fun StoryItem.isActiveAt(nowSec: Long = System.currentTimeMillis() / 1000L): Boolean {
+    val expirySec = expiresAt?.seconds ?: ((createdAt?.seconds ?: nowSec) + 86_400L)
+    return expirySec > nowSec
+}
+
+data class UserStoryGroup(
+    val authorId: String,
+    val authorName: String,
+    val authorAvatarData: String? = null,
+    val stories: List<StoryItem> = emptyList(),
+    val hasUnseen: Boolean = false,
+    val latestCreatedAtSec: Long = 0L
+)
+
 @Keep
 @IgnoreExtraProperties
 data class SavedCollection(

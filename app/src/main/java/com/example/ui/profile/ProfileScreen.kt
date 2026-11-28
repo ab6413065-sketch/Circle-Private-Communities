@@ -92,6 +92,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -130,10 +131,13 @@ import com.example.ui.components.CircleInlineVideoPlayer
 import com.example.ui.components.CircleLoadingState
 import com.example.ui.components.CircleMediaImage
 import com.example.ui.components.GlassCard
+import com.example.ui.components.MultiStoryViewerDialog
 import com.example.ui.components.NativeVideoPlayerDialog
 import com.example.ui.components.ProfileThemeBanner
 import com.example.ui.components.ReportContentDialog
 import com.example.ui.components.RolePill
+import com.example.ui.components.StoryAvatarWithRing
+import com.example.ui.components.StoryUnseenRingBrush
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.UserProfilePreviewDialog
 import com.example.ui.components.extractPlayableVideoUrl
@@ -181,6 +185,8 @@ fun ProfileScreen(
     val followingState by viewModel.followingState.collectAsStateWithLifecycle()
     val friendSearchState by viewModel.friendSearchResults.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
+    val storyGroupsByAuthor by viewModel.activeStoryGroupsByAuthorState.collectAsStateWithLifecycle()
+    var viewingStoryAuthorId by remember { mutableStateOf<String?>(null) }
     var osPushPermitted by remember { mutableStateOf(CircleNotificationManager.hasNotificationPermission(context)) }
 
     val pushPermissionLauncher = rememberLauncherForActivityResult(
@@ -473,8 +479,12 @@ fun ProfileScreen(
                 ProfileMenuRow(
                     icon = Icons.Default.SystemUpdate,
                     title = if (isCheckingUpdate) "Checking for Updates..." else "Check for Updates",
-                    subtitle = if (availableUpdate != null) "v${availableUpdate.latestVersionName} available now!"
-                    else "Current version v$APP_VERSION",
+                    subtitle = when (val st = appUpdateState) {
+                        is AppUpdateState.UpdateAvailable -> "v${st.info.latestVersionName} (#${st.info.latestVersionCode}) available now!"
+                        is AppUpdateState.UpToDate -> "Up to date · v$APP_VERSION (#${com.example.core.AppUpdateManager.currentVersionCode})"
+                        is AppUpdateState.Error -> st.message
+                        else -> "Current version v$APP_VERSION (#${com.example.core.AppUpdateManager.currentVersionCode})"
+                    },
                     highlight = availableUpdate != null,
                     testTagName = "menu_check_update_button",
                     onClick = {
@@ -655,6 +665,7 @@ fun ProfileScreen(
 
         if (previewUser != null) {
             val target = previewUser!!
+            val targetStory = storyGroupsByAuthor[target.userId]
             UserProfilePreviewDialog(
                 profile = target,
                 isFriend = friendUids.contains(target.userId),
@@ -675,7 +686,16 @@ fun ProfileScreen(
                     previewUser = null
                     reportUserTarget = target
                 },
-                onDismiss = { previewUser = null }
+                onDismiss = { previewUser = null },
+                hasActiveStory = targetStory != null && targetStory.stories.isNotEmpty(),
+                hasUnseenStory = targetStory?.hasUnseen == true,
+                onViewStory = if (targetStory != null && targetStory.stories.isNotEmpty()) {
+                    {
+                        previewUser = null
+                        showSocialGraphSheet = false
+                        viewingStoryAuthorId = target.userId
+                    }
+                } else null
             )
         }
 
@@ -744,10 +764,25 @@ fun ProfileScreen(
                             if (friends.isEmpty()) {
                                 item { Text("No friends added yet. Use Find Friends to search by name or @username!", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             } else {
-                                items(friends, key = { it.friendUid }) { f ->
+                                items(friends, key = { it.friendUid.ifBlank { it.id } }) { f ->
+                                    val resolvedUid = f.friendUid.ifBlank { f.id }
+                                    val friendStory = storyGroupsByAuthor[resolvedUid]
+                                    val hasFriendStory = friendStory != null && friendStory.stories.isNotEmpty()
                                     GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp) {
                                         Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            UserAvatar(f.displayName, f.avatarData, size = 40.dp)
+                                            StoryAvatarWithRing(
+                                                displayName = f.displayName,
+                                                avatarData = f.avatarData,
+                                                size = 40.dp,
+                                                hasActiveStory = hasFriendStory,
+                                                hasUnseenStory = friendStory?.hasUnseen == true,
+                                                onClick = if (hasFriendStory) {
+                                                    {
+                                                        showSocialGraphSheet = false
+                                                        viewingStoryAuthorId = resolvedUid
+                                                    }
+                                                } else null
+                                            )
                                             Spacer(Modifier.width(10.dp))
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(f.displayName, style = MaterialTheme.typography.titleSmall)
@@ -755,9 +790,9 @@ fun ProfileScreen(
                                             }
                                             OutlinedButton(onClick = {
                                                 showSocialGraphSheet = false
-                                                viewModel.openPrivateChatWith(f.friendUid, f.displayName, onOpenPrivateChat)
+                                                viewModel.openPrivateChatWith(resolvedUid, f.displayName, onOpenPrivateChat)
                                             }) { Text("Chat") }
-                                            IconButton(onClick = { viewModel.removeFriend(f.friendUid, f.displayName) }) {
+                                            IconButton(onClick = { viewModel.removeFriend(resolvedUid, f.displayName) }) {
                                                 Icon(Icons.Default.Delete, contentDescription = "Unfriend", tint = MaterialTheme.colorScheme.error)
                                             }
                                         }
@@ -769,10 +804,25 @@ fun ProfileScreen(
                             if (followers.isEmpty()) {
                                 item { Text("No followers yet.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             } else {
-                                items(followers, key = { it.userId }) { f ->
+                                items(followers, key = { it.userId.ifBlank { it.id } }) { f ->
+                                    val resolvedUid = f.userId.ifBlank { f.id }
+                                    val followerStory = storyGroupsByAuthor[resolvedUid]
+                                    val hasFollowerStory = followerStory != null && followerStory.stories.isNotEmpty()
                                     GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp) {
                                         Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            UserAvatar(f.displayName, f.avatarData, size = 40.dp)
+                                            StoryAvatarWithRing(
+                                                displayName = f.displayName,
+                                                avatarData = f.avatarData,
+                                                size = 40.dp,
+                                                hasActiveStory = hasFollowerStory,
+                                                hasUnseenStory = followerStory?.hasUnseen == true,
+                                                onClick = if (hasFollowerStory) {
+                                                    {
+                                                        showSocialGraphSheet = false
+                                                        viewingStoryAuthorId = resolvedUid
+                                                    }
+                                                } else null
+                                            )
                                             Spacer(Modifier.width(10.dp))
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(f.displayName, style = MaterialTheme.typography.titleSmall)
@@ -787,16 +837,31 @@ fun ProfileScreen(
                             if (following.isEmpty()) {
                                 item { Text("Not following anyone yet.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             } else {
-                                items(following, key = { it.userId }) { f ->
+                                items(following, key = { it.userId.ifBlank { it.id } }) { f ->
+                                    val resolvedUid = f.userId.ifBlank { f.id }
+                                    val followingStory = storyGroupsByAuthor[resolvedUid]
+                                    val hasFollowingStory = followingStory != null && followingStory.stories.isNotEmpty()
                                     GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp) {
                                         Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            UserAvatar(f.displayName, f.avatarData, size = 40.dp)
+                                            StoryAvatarWithRing(
+                                                displayName = f.displayName,
+                                                avatarData = f.avatarData,
+                                                size = 40.dp,
+                                                hasActiveStory = hasFollowingStory,
+                                                hasUnseenStory = followingStory?.hasUnseen == true,
+                                                onClick = if (hasFollowingStory) {
+                                                    {
+                                                        showSocialGraphSheet = false
+                                                        viewingStoryAuthorId = resolvedUid
+                                                    }
+                                                } else null
+                                            )
                                             Spacer(Modifier.width(10.dp))
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(f.displayName, style = MaterialTheme.typography.titleSmall)
                                                 Text("@${f.username}", style = MaterialTheme.typography.labelSmall)
                                             }
-                                            OutlinedButton(onClick = { viewModel.unfollowUser(f.userId) }) { Text("Unfollow") }
+                                            OutlinedButton(onClick = { viewModel.unfollowUser(resolvedUid) }) { Text("Unfollow") }
                                         }
                                     }
                                 }
@@ -853,7 +918,22 @@ fun ProfileScreen(
                                                     cornerRadius = 14.dp
                                                 ) {
                                                     Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                        UserAvatar(p.displayName, p.avatarData, size = 40.dp, online = p.online)
+                                                        val searchStory = storyGroupsByAuthor[p.userId]
+                                                        val hasSearchStory = searchStory != null && searchStory.stories.isNotEmpty()
+                                                        StoryAvatarWithRing(
+                                                            displayName = p.displayName,
+                                                            avatarData = p.avatarData,
+                                                            size = 40.dp,
+                                                            hasActiveStory = hasSearchStory,
+                                                            hasUnseenStory = searchStory?.hasUnseen == true,
+                                                            online = p.online,
+                                                            onClick = if (hasSearchStory) {
+                                                                {
+                                                                    showSocialGraphSheet = false
+                                                                    viewingStoryAuthorId = p.userId
+                                                                }
+                                                            } else null
+                                                        )
                                                         Spacer(Modifier.width(10.dp))
                                                         Column(modifier = Modifier.weight(1f)) {
                                                             Text(p.displayName, style = MaterialTheme.typography.titleSmall)
@@ -1147,19 +1227,36 @@ fun ProfileScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "App Version v$APP_VERSION",
+                                    text = "App Version v$APP_VERSION (#${com.example.core.AppUpdateManager.currentVersionCode})",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                if (availableUpdate != null) {
-                                    Text(
-                                        text = "v${availableUpdate.latestVersionName} available",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
+                                when (val st = appUpdateState) {
+                                    is AppUpdateState.UpdateAvailable -> {
+                                        Text(
+                                            text = "v${st.info.latestVersionName} (#${st.info.latestVersionCode}) available",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    is AppUpdateState.UpToDate -> {
+                                        Text(
+                                            text = "Up to date",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.secondary
+                                        )
+                                    }
+                                    is AppUpdateState.Error -> {
+                                        Text(
+                                            text = st.message,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                    else -> Unit
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1283,6 +1380,26 @@ fun ProfileScreen(
         )
     }
 
+    val activeViewingGroup = viewingStoryAuthorId?.let { storyGroupsByAuthor[it] }
+    if (activeViewingGroup != null) {
+        MultiStoryViewerDialog(
+            group = activeViewingGroup,
+            currentUserId = viewModel.currentUserId,
+            onViewed = { story -> viewModel.markStoryViewed(story) },
+            onReact = { story, emoji -> viewModel.reactToStory(story, emoji) },
+            onReplyMessage = { story ->
+                viewingStoryAuthorId = null
+                if (story.authorId != viewModel.currentUserId) {
+                    viewModel.openPrivateChatWith(story.authorId, story.authorName, onOpenPrivateChat)
+                }
+            },
+            onDelete = { story -> viewModel.deleteStory(story.id) },
+            onDismiss = { viewingStoryAuthorId = null }
+        )
+    } else if (viewingStoryAuthorId != null) {
+        LaunchedEffect(viewingStoryAuthorId) { viewingStoryAuthorId = null }
+    }
+
     if (profile == null) {
         CircleLoadingState("Loading your profile...")
         return
@@ -1292,16 +1409,17 @@ fun ProfileScreen(
         mySocialPosts.filter { it.postType == "VIDEO" || it.postType == "SHORT_VIDEO" || !it.videoUrl.isNullOrBlank() }
     }
     val hasUpdateAvailable = appUpdateState is AppUpdateState.UpdateAvailable
-    val storyRingBrush = remember {
-        Brush.sweepGradient(
-            listOf(
-                Color(0xFFF58529),
-                Color(0xFFDD2A7B),
-                Color(0xFF8134AF),
-                Color(0xFF515BD4),
-                Color(0xFFF58529)
-            )
-        )
+    val myStoryGroup = storyGroupsByAuthor[viewModel.currentUserId]
+    val hasMyActiveStory = myStoryGroup != null && myStoryGroup.stories.isNotEmpty()
+    val hasMyUnseenStory = myStoryGroup?.hasUnseen == true
+    val seenRingColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+    val neutralRingColor = MaterialTheme.colorScheme.outlineVariant
+    val activeProfileRingBrush = remember(hasMyActiveStory, hasMyUnseenStory, seenRingColor, neutralRingColor) {
+        when {
+            hasMyActiveStory && hasMyUnseenStory -> StoryUnseenRingBrush
+            hasMyActiveStory -> Brush.linearGradient(listOf(seenRingColor, seenRingColor))
+            else -> Brush.linearGradient(listOf(neutralRingColor, neutralRingColor))
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -1387,13 +1505,10 @@ fun ProfileScreen(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Circular Avatar with Story Ring & Edit Badge
+                    // Circular Avatar with Live Story Ring (only active when user has <24h story) & Edit Badge
                     Box(
                         modifier = Modifier
                             .size(90.dp)
-                            .clickable {
-                                avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            }
                             .testTag("profile_avatar_picker"),
                         contentAlignment = Alignment.Center
                     ) {
@@ -1401,7 +1516,18 @@ fun ProfileScreen(
                             modifier = Modifier
                                 .size(88.dp)
                                 .clip(CircleShape)
-                                .border(width = 3.dp, brush = storyRingBrush, shape = CircleShape)
+                                .border(
+                                    width = if (hasMyActiveStory) 3.dp else 1.5.dp,
+                                    brush = activeProfileRingBrush,
+                                    shape = CircleShape
+                                )
+                                .clickable {
+                                    if (hasMyActiveStory) {
+                                        viewingStoryAuthorId = viewModel.currentUserId
+                                    } else {
+                                        avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    }
+                                }
                                 .padding(4.dp)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.surface),
@@ -1421,7 +1547,11 @@ fun ProfileScreen(
                             border = BorderStroke(2.dp, MaterialTheme.colorScheme.surface),
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .size(26.dp)
+                                .size(28.dp)
+                                .clickable {
+                                    avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                }
+                                .testTag("profile_avatar_camera_badge")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(

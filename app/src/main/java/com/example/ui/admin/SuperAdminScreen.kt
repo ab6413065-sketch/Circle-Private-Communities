@@ -524,9 +524,12 @@ private fun AdminControlsTab(settings: AppSettings, adminVm: SuperAdminViewModel
     var rateLimit by remember(settings) { mutableStateOf(settings.rateLimitPostsPerHour.toString()) }
     var latestVersionName by remember(settings) { mutableStateOf(settings.latestVersionName) }
     var latestVersionCode by remember(settings) { mutableStateOf(settings.latestVersionCode.toString()) }
+    var minSupportedVersionCode by remember(settings) { mutableStateOf(settings.minSupportedVersionCode.toString()) }
     var updateUrl by remember(settings) { mutableStateOf(settings.updateDownloadUrl) }
     var updateNotes by remember(settings) { mutableStateOf(settings.updateReleaseNotes) }
     var forceUpdate by remember(settings) { mutableStateOf(settings.forceUpdate) }
+    val trimmedUrl = updateUrl.trim()
+    val urlError = trimmedUrl.isNotBlank() && !com.example.core.AppUpdateManager.isValidHttpsUrl(trimmedUrl)
 
     Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Global App Controls", style = MaterialTheme.typography.headlineMedium)
@@ -550,36 +553,57 @@ private fun AdminControlsTab(settings: AppSettings, adminVm: SuperAdminViewModel
                 OutlinedTextField(value = maxUpload, onValueChange = { maxUpload = it.filter(Char::isDigit).take(5) }, label = { Text("Max Upload Size (KB)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = rateLimit, onValueChange = { rateLimit = it.filter(Char::isDigit).take(3) }, label = { Text("Spam Rate Limit (Posts/Hour)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 HorizontalDivider()
-                Text("In-App Update Release", style = MaterialTheme.typography.titleMedium)
+                Text("In-App Update Release (Firestore: appConfig/global)", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "Installed build: v${com.example.core.AppUpdateManager.currentVersionName} (Code ${com.example.core.AppUpdateManager.currentVersionCode}). Set Latest Version Code higher than installed build to notify users.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedTextField(
                         value = latestVersionName,
                         onValueChange = { latestVersionName = it.take(24) },
                         label = { Text("Latest Version") },
-                        placeholder = { Text("1.0.0") },
+                        placeholder = { Text("1.1.0") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
                         value = latestVersionCode,
                         onValueChange = { latestVersionCode = it.filter(Char::isDigit).take(6) },
-                        label = { Text("Version Code") },
+                        label = { Text("Latest Code") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
                 }
                 OutlinedTextField(
+                    value = minSupportedVersionCode,
+                    onValueChange = { minSupportedVersionCode = it.filter(Char::isDigit).take(6) },
+                    label = { Text("Minimum Supported Version Code") },
+                    supportingText = { Text("Builds below this code will see a mandatory update prompt.") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
                     value = updateUrl,
                     onValueChange = { updateUrl = it.take(500) },
-                    label = { Text("HTTPS Download / Release URL") },
-                    placeholder = { Text("https://github.com/.../releases") },
+                    label = { Text("HTTPS APK / Release Download URL") },
+                    placeholder = { Text("https://github.com/<owner>/<repo>/releases/latest") },
+                    isError = urlError,
+                    supportingText = {
+                        if (urlError) {
+                            Text("URL must start with https:// and include a valid domain.")
+                        } else {
+                            Text("Paste your official GitHub Release or direct HTTPS APK link.")
+                        }
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = updateNotes,
                     onValueChange = { updateNotes = it.take(1000) },
-                    label = { Text("Release Notes") },
+                    label = { Text("Release Notes (one bullet per line)") },
                     minLines = 2,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -600,12 +624,14 @@ private fun AdminControlsTab(settings: AppSettings, adminVm: SuperAdminViewModel
                                 rateLimitPostsPerHour = rateLimit.toLongOrNull() ?: 30L,
                                 latestVersionName = latestVersionName.trim().ifBlank { "1.0.0" },
                                 latestVersionCode = latestVersionCode.toLongOrNull() ?: 1L,
-                                updateDownloadUrl = updateUrl.trim(),
+                                minSupportedVersionCode = minSupportedVersionCode.toLongOrNull() ?: 1L,
+                                updateDownloadUrl = trimmedUrl,
                                 updateReleaseNotes = updateNotes.trim(),
                                 forceUpdate = forceUpdate
                             )
                         )
                     },
+                    enabled = !urlError,
                     modifier = Modifier.fillMaxWidth().height(50.dp)
                 ) { Text("Save Global Controls") }
             }

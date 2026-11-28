@@ -359,7 +359,10 @@ fun UserProfilePreviewDialog(
     onToggleFollow: () -> Unit,
     onMessage: () -> Unit,
     onDismiss: () -> Unit,
-    onReport: (() -> Unit)? = null
+    onReport: (() -> Unit)? = null,
+    hasActiveStory: Boolean = false,
+    hasUnseenStory: Boolean = false,
+    onViewStory: (() -> Unit)? = null
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -368,12 +371,15 @@ fun UserProfilePreviewDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                UserAvatar(
+                StoryAvatarWithRing(
                     displayName = profile.displayName,
                     avatarData = profile.avatarData,
                     size = 52.dp,
+                    hasActiveStory = hasActiveStory,
+                    hasUnseenStory = hasUnseenStory,
                     online = profile.online,
-                    profileFrame = profile.profileFrame
+                    profileFrame = profile.profileFrame,
+                    onClick = if (hasActiveStory && onViewStory != null) onViewStory else null
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(profile.displayName, style = MaterialTheme.typography.titleLarge)
@@ -382,6 +388,13 @@ fun UserProfilePreviewDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (hasActiveStory && onViewStory != null) {
+                        Text(
+                            text = if (hasUnseenStory) "Tap photo to view new Story" else "Tap photo to view Story",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
         },

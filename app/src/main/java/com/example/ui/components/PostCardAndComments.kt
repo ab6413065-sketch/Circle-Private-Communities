@@ -109,7 +109,10 @@ fun UnifiedPostCard(
     onShareToCommunity: (UserMembership) -> Unit,
     onShareToChat: ((PrivateChat) -> Unit)? = null,
     onReportClick: (String) -> Unit,
-    onMessageToast: (String) -> Unit
+    onMessageToast: (String) -> Unit,
+    authorHasActiveStory: Boolean = false,
+    authorHasUnseenStory: Boolean = false,
+    onAuthorAvatarClick: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -304,7 +307,16 @@ fun UnifiedPostCard(
 
             // Author & Audience Header
             Row(verticalAlignment = Alignment.CenterVertically) {
-                UserAvatar(item.authorName, item.authorAvatarData, size = 42.dp)
+                StoryAvatarWithRing(
+                    displayName = item.authorName,
+                    avatarData = item.authorAvatarData,
+                    size = if (authorHasActiveStory) 38.dp else 42.dp,
+                    hasActiveStory = authorHasActiveStory,
+                    hasUnseenStory = authorHasUnseenStory,
+                    ringWidth = 2.dp,
+                    ringPadding = 2.dp,
+                    onClick = if (authorHasActiveStory && onAuthorAvatarClick != null) onAuthorAvatarClick else null
+                )
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

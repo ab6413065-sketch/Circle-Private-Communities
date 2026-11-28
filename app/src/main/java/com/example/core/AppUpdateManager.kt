@@ -15,7 +15,10 @@ data class AppUpdateInfo(
     val downloadUrl: String,
     val releaseNotes: String,
     val isMandatory: Boolean
-)
+) {
+    val hasValidDownloadUrl: Boolean
+        get() = downloadUrl.isNotBlank()
+}
 
 sealed interface AppUpdateState {
     data object Idle : AppUpdateState
@@ -40,7 +43,7 @@ object AppUpdateManager {
      */
     fun evaluateSettings(settings: AppSettings): AppUpdateInfo? {
         val currentCode = currentVersionCode.toLong()
-        val currentName = currentVersionName
+        val currentName = currentVersionName.trim()
         val remoteCode = settings.latestVersionCode
         val remoteName = settings.latestVersionName.trim()
 
@@ -90,18 +93,21 @@ object AppUpdateManager {
         if (trimmed.isBlank()) return ""
         val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return ""
         val scheme = uri.scheme?.lowercase()
-        return if (scheme == "https" && !uri.host.isNullOrBlank()) trimmed else ""
+        val host = uri.host
+        return if (scheme == "https" && !host.isNullOrBlank() && host.contains(".")) trimmed else ""
     }
 
+    fun isValidHttpsUrl(rawUrl: String): Boolean = sanitizeHttpsUrl(rawUrl).isNotBlank()
+
     /**
-     * Opens the official HTTPS release/update URL in the user's browser or store app.
-     * Play-policy compliant: never downloads or dynamically installs executable binaries.
+     * Opens the configured official HTTPS release/APK download URL safely in the user's browser.
+     * Android handles downloading and prompts the user to confirm APK installation manually.
      */
     fun openUpdateLink(context: Context, url: String): Result<Unit> {
         val safeUrl = sanitizeHttpsUrl(url)
         if (safeUrl.isBlank()) {
             return Result.failure(
-                IllegalArgumentException("No valid HTTPS update link is configured yet. Please check your store or release page.")
+                IllegalArgumentException("No valid HTTPS update link is configured for this release yet.")
             )
         }
         return try {
@@ -111,7 +117,7 @@ object AppUpdateManager {
             context.startActivity(intent)
             Result.success(Unit)
         } catch (_: ActivityNotFoundException) {
-            Result.failure(IllegalStateException("No browser or app store found to open the update link."))
+            Result.failure(IllegalStateException("No browser app was found on this device to open the release link."))
         } catch (e: Exception) {
             Result.failure(IllegalStateException(e.localizedMessage ?: "Unable to open update link."))
         }

@@ -110,6 +110,7 @@ import com.example.data.model.PrivateMessage
 import com.example.data.model.PublicProfile
 import com.example.data.model.UiState
 import com.example.data.model.UserMembership
+import com.example.data.model.UserStoryGroup
 import com.example.ui.components.ChatAttachmentSheet
 import com.example.ui.components.CircleEmptyState
 import com.example.ui.components.CircleErrorCard
@@ -119,9 +120,11 @@ import com.example.ui.components.CircleMediaImage
 import com.example.ui.components.CommunityCoverBanner
 import com.example.ui.components.FileAttachmentCard
 import com.example.ui.components.FullScreenCloudMediaDialog
+import com.example.ui.components.MultiStoryViewerDialog
 import com.example.ui.components.NativeVideoPlayerDialog
 import com.example.ui.components.ReportContentDialog
 import com.example.ui.components.RolePill
+import com.example.ui.components.StoryAvatarWithRing
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.UserProfilePreviewDialog
 import com.example.ui.components.extractPlayableVideoUrl
@@ -158,6 +161,8 @@ fun MessagesScreen(
     val followingState by viewModel.followingState.collectAsStateWithLifecycle()
     val outgoingReqState by viewModel.outgoingFriendRequestsState.collectAsStateWithLifecycle()
     val discoverableState by viewModel.discoverableProfilesState.collectAsStateWithLifecycle()
+    val storyGroupsByAuthor by viewModel.activeStoryGroupsByAuthorState.collectAsStateWithLifecycle()
+    var viewingStoryAuthorId by remember { mutableStateOf<String?>(null) }
 
     val blockedIds = remember(blockedState) {
         ((blockedState as? UiState.Success)?.data ?: emptyList()).map { it.blockedUid }.toSet()
@@ -199,6 +204,26 @@ fun MessagesScreen(
             showJoinPrivateDialog = true
             onConsumeInitialInvite()
         }
+    }
+
+    val activeStoryGroup = viewingStoryAuthorId?.let { storyGroupsByAuthor[it] }
+    if (activeStoryGroup != null) {
+        MultiStoryViewerDialog(
+            group = activeStoryGroup,
+            currentUserId = viewModel.currentUserId,
+            onViewed = { story -> viewModel.markStoryViewed(story) },
+            onReact = { story, emoji -> viewModel.reactToStory(story, emoji) },
+            onReplyMessage = { story ->
+                viewingStoryAuthorId = null
+                if (story.authorId != viewModel.currentUserId) {
+                    viewModel.openPrivateChatWith(story.authorId, story.authorName) { chatId -> onOpenChat(chatId) }
+                }
+            },
+            onDelete = { story -> viewModel.deleteStory(story.id) },
+            onDismiss = { viewingStoryAuthorId = null }
+        )
+    } else if (viewingStoryAuthorId != null) {
+        LaunchedEffect(viewingStoryAuthorId) { viewingStoryAuthorId = null }
     }
 
     if (reportPerson != null) {
@@ -786,13 +811,18 @@ fun MessagesScreen(
                             items(activePersonalChats, key = { "chat_${it.id}" }) { chat ->
                                 val otherUid = chat.participantUids.firstOrNull { it != viewModel.currentUserId } ?: ""
                                 val otherProfile = if (!chat.isGroup) profileByUid[otherUid] else null
+                                val otherStoryGroup = if (!chat.isGroup && otherUid.isNotBlank()) storyGroupsByAuthor[otherUid] else null
                                 val isArchived = archivedChatIds.contains(chat.id)
                                 WhatsAppChatListRow(
                                     chat = chat,
                                     currentUserId = viewModel.currentUserId,
-                                    avatarData = otherProfile?.avatarData,
+                                    avatarData = otherProfile?.avatarData ?: otherStoryGroup?.authorAvatarData,
                                     isOnline = otherProfile?.online == true,
                                     isArchived = isArchived,
+                                    storyGroup = otherStoryGroup,
+                                    onStoryClick = if (otherStoryGroup != null && otherStoryGroup.stories.isNotEmpty()) {
+                                        { viewingStoryAuthorId = otherUid }
+                                    } else null,
                                     onClick = {
                                         viewModel.selectPrivateChat(chat.id)
                                         onOpenChat(chat.id)
@@ -965,6 +995,8 @@ private fun WhatsAppChatListRow(
     avatarData: String?,
     isOnline: Boolean,
     isArchived: Boolean,
+    storyGroup: UserStoryGroup? = null,
+    onStoryClick: (() -> Unit)? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
@@ -986,6 +1018,7 @@ private fun WhatsAppChatListRow(
         else -> ""
     }
 
+    val hasStory = storyGroup != null && storyGroup.stories.isNotEmpty()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -994,7 +1027,17 @@ private fun WhatsAppChatListRow(
             .testTag("private_chat_row_${chat.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        UserAvatar(displayName = title, avatarData = avatarData, size = 48.dp, online = isOnline)
+        StoryAvatarWithRing(
+            displayName = title,
+            avatarData = avatarData,
+            size = if (hasStory) 44.dp else 48.dp,
+            hasActiveStory = hasStory,
+            hasUnseenStory = storyGroup?.hasUnseen == true,
+            online = isOnline,
+            ringWidth = 2.dp,
+            ringPadding = 2.dp,
+            onClick = if (hasStory && onStoryClick != null) onStoryClick else null
+        )
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(
