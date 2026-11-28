@@ -74,6 +74,24 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
+private const val FALLBACK_WEB_CLIENT_ID =
+    "651609178498-ie8s4hfjcmhne8fjm4cgmp3g5vuq9gvm.apps.googleusercontent.com"
+
+@Suppress("DiscouragedApi")
+private fun resolveWebClientId(context: Context): String {
+    val resId = context.resources.getIdentifier(
+        "default_web_client_id",
+        "string",
+        context.packageName
+    )
+    val fromResource = if (resId != 0) {
+        runCatching { context.getString(resId).trim() }.getOrDefault("")
+    } else {
+        ""
+    }
+    return fromResource.ifBlank { FALLBACK_WEB_CLIENT_ID }
+}
+
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
@@ -103,15 +121,9 @@ fun onGoogleSignInClicked(
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {}
 ) {
-    val serverClientId = try {
-        context.getString(R.string.default_web_client_id).trim()
-    } catch (e: Exception) {
-        Log.e("Auth", "Missing default_web_client_id resource", e)
-        onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
-        return
-    }
+    val serverClientId = resolveWebClientId(context)
     if (serverClientId.isBlank()) {
-        onAuthError("Google Sign-In configuration error: default_web_client_id is empty")
+        onAuthError("Google Sign-In configuration error: Web Client ID is empty")
         return
     }
 
