@@ -166,6 +166,8 @@ fun CreateScreen(
     var isProcessingMedia by remember { mutableStateOf(false) }
     var uploadProgress by remember { mutableFloatStateOf(0f) }
     var uploadStatusLabel by remember { mutableStateOf<String?>(null) }
+    var uploadErrorMessage by remember { mutableStateOf<String?>(null) }
+    var retryUploadAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     // Video / Reel fields (100% Cloud HTTPS URLs)
     var videoCaption by remember { mutableStateOf("") }
@@ -215,6 +217,8 @@ fun CreateScreen(
     fun handlePickedPhotoUri(uri: Uri) {
         scope.launch {
             isProcessingMedia = true
+            uploadErrorMessage = null
+            retryUploadAction = null
             uploadProgress = 0.08f
             uploadStatusLabel = "Uploading photo to cloud..."
             val folder = if (mode == 5) "stories/${viewModel.currentUserId}/photos"
@@ -237,7 +241,10 @@ fun CreateScreen(
                     pickedPhotoSizeKb = uploaded.sizeKb
                 }
             }.onFailure { err ->
-                viewModel.showMessage(err.localizedMessage ?: "Cloud photo upload failed.")
+                val msg = err.localizedMessage ?: "Cloud photo upload failed."
+                uploadErrorMessage = msg
+                retryUploadAction = { handlePickedPhotoUri(uri) }
+                viewModel.showMessage(msg)
             }
         }
     }
@@ -245,16 +252,19 @@ fun CreateScreen(
     fun handlePickedVideoUri(uri: Uri) {
         scope.launch {
             isProcessingMedia = true
+            uploadErrorMessage = null
+            retryUploadAction = null
             uploadProgress = 0.05f
             uploadStatusLabel = "Preparing video for cloud upload..."
             val metaResult = MediaUtils.validateAndExtractVideoMeta(context, uri)
             metaResult.onSuccess { meta ->
-                uploadStatusLabel = "Uploading video to Firebase Cloud Storage..."
+                val persistedUri = Uri.parse(meta.uriString)
+                uploadStatusLabel = "Uploading video to cloud..."
                 val folder = if (mode == 5) "stories/${viewModel.currentUserId}/videos"
                 else "social/${viewModel.currentUserId}/videos"
                 val uploadResult = CloudStorageUploader.uploadVideoUri(
                     context = context,
-                    sourceUri = Uri.parse(meta.uriString),
+                    sourceUri = persistedUri,
                     folderPath = folder,
                     durationSec = meta.durationSec,
                     thumbnailBase64 = meta.thumbnailBase64,
@@ -276,6 +286,8 @@ fun CreateScreen(
                     }
                 }.onFailure { err ->
                     val msg = err.localizedMessage ?: "Cloud video upload failed."
+                    uploadErrorMessage = msg
+                    retryUploadAction = { handlePickedVideoUri(persistedUri) }
                     if (mode == 5) storyVideoStatus = msg else videoStatusInfo = msg
                     viewModel.showMessage(msg)
                 }
@@ -283,6 +295,7 @@ fun CreateScreen(
                 isProcessingMedia = false
                 uploadStatusLabel = null
                 val msg = err.localizedMessage ?: "Invalid video file."
+                uploadErrorMessage = msg
                 if (mode == 5) storyVideoStatus = msg else videoStatusInfo = msg
                 viewModel.showMessage(msg)
             }
@@ -327,51 +340,67 @@ fun CreateScreen(
             .onFailure { viewModel.showMessage("Unable to open video camera on this device.") }
     }
 
-    val postFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            scope.launch {
-                isProcessingMedia = true
-                uploadProgress = 0.08f
-                uploadStatusLabel = "Uploading file attachment to cloud..."
-                val result = CloudStorageUploader.uploadFileUri(
-                    context = context,
-                    uri = uri,
-                    folderPath = "social/${viewModel.currentUserId}/files",
-                    onProgress = { uploadProgress = it }
-                )
-                isProcessingMedia = false
-                uploadStatusLabel = null
-                result.onSuccess { uploaded ->
-                    pickedFileUrl = uploaded.downloadUrl
-                    pickedFileName = uploaded.fileName
-                    pickedFileSizeKb = uploaded.sizeKb
-                    viewModel.showMessage("File uploaded: ${uploaded.fileName}")
-                }.onFailure { err ->
-                    viewModel.showMessage(err.localizedMessage ?: "File upload failed.")
-                }
+    fun handlePickedFileUri(uri: Uri) {
+        scope.launch {
+            isProcessingMedia = true
+            uploadErrorMessage = null
+            retryUploadAction = null
+            uploadProgress = 0.08f
+            uploadStatusLabel = "Uploading file attachment to cloud..."
+            val result = CloudStorageUploader.uploadFileUri(
+                context = context,
+                uri = uri,
+                folderPath = "social/${viewModel.currentUserId}/files",
+                onProgress = { uploadProgress = it }
+            )
+            isProcessingMedia = false
+            uploadStatusLabel = null
+            result.onSuccess { uploaded ->
+                pickedFileUrl = uploaded.downloadUrl
+                pickedFileName = uploaded.fileName
+                pickedFileSizeKb = uploaded.sizeKb
+                viewModel.showMessage("File uploaded: ${uploaded.fileName}")
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "File upload failed."
+                uploadErrorMessage = msg
+                retryUploadAction = { handlePickedFileUri(uri) }
+                viewModel.showMessage(msg)
             }
         }
     }
 
-    val coverPhotoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            scope.launch {
-                isProcessingMedia = true
-                uploadProgress = 0.1f
-                uploadStatusLabel = "Uploading cover photo..."
-                val res = CloudStorageUploader.uploadImageUri(
-                    context = context,
-                    uri = uri,
-                    folderPath = "users/${viewModel.currentUserId}/covers",
-                    maxDimension = 1200,
-                    onProgress = { uploadProgress = it }
-                )
-                isProcessingMedia = false
-                uploadStatusLabel = null
-                res.onSuccess { commCoverUrl = it.downloadUrl }
-                    .onFailure { viewModel.showMessage(it.localizedMessage ?: "Cover upload failed.") }
-            }
+    val postFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) handlePickedFileUri(uri)
+    }
+
+    fun handlePickedCoverUri(uri: Uri) {
+        scope.launch {
+            isProcessingMedia = true
+            uploadErrorMessage = null
+            retryUploadAction = null
+            uploadProgress = 0.1f
+            uploadStatusLabel = "Uploading cover photo..."
+            val res = CloudStorageUploader.uploadImageUri(
+                context = context,
+                uri = uri,
+                folderPath = "users/${viewModel.currentUserId}/covers",
+                maxDimension = 1200,
+                onProgress = { uploadProgress = it }
+            )
+            isProcessingMedia = false
+            uploadStatusLabel = null
+            res.onSuccess { commCoverUrl = it.downloadUrl }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "Cover upload failed."
+                    uploadErrorMessage = msg
+                    retryUploadAction = { handlePickedCoverUri(uri) }
+                    viewModel.showMessage(msg)
+                }
         }
+    }
+
+    val coverPhotoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) handlePickedCoverUri(uri)
     }
 
     if (showFullscreenVideoPreview && videoStreamUrl.isNotBlank()) {
@@ -592,6 +621,12 @@ fun CreateScreen(
 
                             if (isProcessingMedia) {
                                 UploadProgressCard(uploadStatusLabel ?: "Uploading media to cloud...", uploadProgress)
+                            } else if (!uploadErrorMessage.isNullOrBlank()) {
+                                UploadRetryCard(
+                                    message = uploadErrorMessage!!,
+                                    onRetry = retryUploadAction,
+                                    onDismiss = { uploadErrorMessage = null; retryUploadAction = null }
+                                )
                             }
 
                             if (!pickedPhotoUrl.isNullOrBlank()) {
@@ -846,6 +881,12 @@ fun CreateScreen(
 
                             if (isProcessingMedia) {
                                 UploadProgressCard(uploadStatusLabel ?: "Uploading video to cloud...", uploadProgress)
+                            } else if (!uploadErrorMessage.isNullOrBlank()) {
+                                UploadRetryCard(
+                                    message = uploadErrorMessage!!,
+                                    onRetry = retryUploadAction,
+                                    onDismiss = { uploadErrorMessage = null; retryUploadAction = null }
+                                )
                             }
 
                             if (!videoStatusInfo.isNullOrBlank()) {
@@ -1452,6 +1493,12 @@ fun CreateScreen(
 
                             if (isProcessingMedia) {
                                 UploadProgressCard(uploadStatusLabel ?: "Uploading story media...", uploadProgress)
+                            } else if (!uploadErrorMessage.isNullOrBlank()) {
+                                UploadRetryCard(
+                                    message = uploadErrorMessage!!,
+                                    onRetry = retryUploadAction,
+                                    onDismiss = { uploadErrorMessage = null; retryUploadAction = null }
+                                )
                             }
 
                             if (!storyVideoStatus.isNullOrBlank()) {
@@ -1598,6 +1645,42 @@ private fun UploadProgressCard(
                 progress = { progress.coerceIn(0.05f, 1f) },
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
             )
+        }
+    }
+}
+
+@Composable
+private fun UploadRetryCard(
+    message: String,
+    onRetry: (() -> Unit)?,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.weight(1f),
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (onRetry != null) {
+                TextButton(onClick = onRetry) {
+                    Text("Retry", fontWeight = FontWeight.Bold)
+                }
+            }
+            TextButton(onClick = onDismiss) {
+                Text("Dismiss")
+            }
         }
     }
 }

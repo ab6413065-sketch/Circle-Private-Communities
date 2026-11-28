@@ -242,7 +242,7 @@ fun rememberBase64Bitmap(base64: String?): Bitmap? {
 }
 
 /**
- * Unified image renderer that seamlessly loads both Firebase Storage HTTPS URLs (via Coil)
+ * Unified image renderer that seamlessly loads both Cloud HTTPS URLs (via Coil)
  * and legacy Base64 images.
  */
 @Composable

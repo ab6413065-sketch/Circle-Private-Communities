@@ -78,7 +78,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 private val VIDEO_URL_REGEX = Regex(
-    """https?://[^\s<>"]+(?:\.(?:mp4|m4v|webm|mov|m3u8|mkv|3gp)(?:\?[^\s<>"]*)?|firebasestorage\.googleapis\.com/[^\s<>"]*(?:video|mp4|webm|mov)[^\s<>"]*)""",
+    """https?://[^\s<>"]+(?:\.(?:mp4|m4v|webm|mov|m3u8|mkv|3gp)(?:\?[^\s<>"]*)?|res\.cloudinary\.com/[^\s<>"]*/video/upload/[^\s<>"]+)""",
     RegexOption.IGNORE_CASE
 )
 

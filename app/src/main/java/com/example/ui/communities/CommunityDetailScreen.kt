@@ -1107,6 +1107,8 @@ private fun CommunityChatTab(
     var isUploadingMedia by remember { mutableStateOf(false) }
     var uploadProgress by remember { mutableFloatStateOf(0f) }
     var uploadStatusText by remember { mutableStateOf<String?>(null) }
+    var failedUploadMessage by remember { mutableStateOf<String?>(null) }
+    var retryUploadAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingCameraPhotoUri by remember { mutableStateOf<Uri?>(null) }
     var pendingCameraVideoUri by remember { mutableStateOf<Uri?>(null) }
 
@@ -1114,6 +1116,8 @@ private fun CommunityChatTab(
         if (!canChat) return
         scope.launch {
             isUploadingMedia = true
+            failedUploadMessage = null
+            retryUploadAction = null
             uploadProgress = 0.1f
             uploadStatusText = "Uploading photo to cloud..."
             CloudStorageUploader.uploadImageUri(
@@ -1132,7 +1136,10 @@ private fun CommunityChatTab(
                 messageInput = ""
                 replyTarget = null
             }.onFailure { err ->
-                viewModel.showMessage(err.localizedMessage ?: "Cloud photo upload failed.")
+                val msg = err.localizedMessage ?: "Cloud photo upload failed."
+                failedUploadMessage = msg
+                retryUploadAction = { uploadAndSendPhoto(uri) }
+                viewModel.showMessage(msg)
             }
             isUploadingMedia = false
             uploadStatusText = null
@@ -1143,14 +1150,17 @@ private fun CommunityChatTab(
         if (!canChat) return
         scope.launch {
             isUploadingMedia = true
+            failedUploadMessage = null
+            retryUploadAction = null
             uploadProgress = 0.05f
             uploadStatusText = "Preparing video for cloud upload..."
             MediaUtils.validateAndExtractVideoMeta(context, uri)
                 .onSuccess { meta ->
-                    uploadStatusText = "Uploading video to Firebase Storage..."
+                    val persistedUri = Uri.parse(meta.uriString)
+                    uploadStatusText = "Uploading video to cloud..."
                     CloudStorageUploader.uploadVideoUri(
                         context = context,
-                        sourceUri = Uri.parse(meta.uriString),
+                        sourceUri = persistedUri,
                         folderPath = "communities/${community.id}/chat/videos",
                         durationSec = meta.durationSec,
                         thumbnailBase64 = meta.thumbnailBase64,
@@ -1167,11 +1177,16 @@ private fun CommunityChatTab(
                         messageInput = ""
                         replyTarget = null
                     }.onFailure { err ->
-                        viewModel.showMessage(err.localizedMessage ?: "Cloud video upload failed.")
+                        val msg = err.localizedMessage ?: "Cloud video upload failed."
+                        failedUploadMessage = msg
+                        retryUploadAction = { uploadAndSendVideo(persistedUri) }
+                        viewModel.showMessage(msg)
                     }
                 }
                 .onFailure { err ->
-                    viewModel.showMessage(err.localizedMessage ?: "Unable to attach video.")
+                    val msg = err.localizedMessage ?: "Unable to attach video."
+                    failedUploadMessage = msg
+                    viewModel.showMessage(msg)
                 }
             isUploadingMedia = false
             uploadStatusText = null
@@ -1198,36 +1213,44 @@ private fun CommunityChatTab(
         if (saved && uri != null) uploadAndSendVideo(uri)
     }
 
-    val communityFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null && canChat) {
-            scope.launch {
-                isUploadingMedia = true
-                uploadProgress = 0.1f
-                uploadStatusText = "Uploading document to cloud..."
-                CloudStorageUploader.uploadFileUri(
-                    context = context,
-                    uri = uri,
-                    folderPath = "communities/${community.id}/chat/files",
-                    onProgress = { uploadProgress = it }
-                ).onSuccess { uploaded ->
-                    viewModel.sendCommunityMessage(
-                        communityId = community.id,
-                        text = messageInput,
-                        fileUrl = uploaded.downloadUrl,
-                        fileName = uploaded.fileName,
-                        fileSizeKb = uploaded.sizeKb,
-                        messageType = "FILE",
-                        replyTo = replyTarget
-                    )
-                    messageInput = ""
-                    replyTarget = null
-                }.onFailure { err ->
-                    viewModel.showMessage(err.localizedMessage ?: "Cloud file upload failed.")
-                }
-                isUploadingMedia = false
-                uploadStatusText = null
+    fun uploadAndSendFile(uri: Uri) {
+        if (!canChat) return
+        scope.launch {
+            isUploadingMedia = true
+            failedUploadMessage = null
+            retryUploadAction = null
+            uploadProgress = 0.1f
+            uploadStatusText = "Uploading document to cloud..."
+            CloudStorageUploader.uploadFileUri(
+                context = context,
+                uri = uri,
+                folderPath = "communities/${community.id}/chat/files",
+                onProgress = { uploadProgress = it }
+            ).onSuccess { uploaded ->
+                viewModel.sendCommunityMessage(
+                    communityId = community.id,
+                    text = messageInput,
+                    fileUrl = uploaded.downloadUrl,
+                    fileName = uploaded.fileName,
+                    fileSizeKb = uploaded.sizeKb,
+                    messageType = "FILE",
+                    replyTo = replyTarget
+                )
+                messageInput = ""
+                replyTarget = null
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Cloud file upload failed."
+                failedUploadMessage = msg
+                retryUploadAction = { uploadAndSendFile(uri) }
+                viewModel.showMessage(msg)
             }
+            isUploadingMedia = false
+            uploadStatusText = null
         }
+    }
+
+    val communityFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && canChat) uploadAndSendFile(uri)
     }
 
     if (showAttachmentSheet && canChat) {
@@ -1637,6 +1660,37 @@ private fun CommunityChatTab(
                                 progress = { uploadProgress.coerceIn(0.05f, 1f) },
                                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
                             )
+                        }
+                    } else if (!failedUploadMessage.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = failedUploadMessage!!,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                retryUploadAction?.let { retry ->
+                                    TextButton(onClick = retry) {
+                                        Text("Retry", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { failedUploadMessage = null; retryUploadAction = null },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Dismiss upload error", modifier = Modifier.size(16.dp))
+                                }
+                            }
                         }
                     }
                     if (replyTarget != null) {
