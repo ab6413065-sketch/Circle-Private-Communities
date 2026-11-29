@@ -67,6 +67,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -503,20 +505,36 @@ class CircleViewModel(
                 }
             }
         }
-        // Automatic startup + real-time version check against Firestore appConfig/global
+        // Automatic startup check: query BOTH GitHub (apk.json -> Releases API) AND Firestore appConfig/global in parallel
         viewModelScope.launch {
-            userRepo.fetchAppSettingsOnce(preferServer = false).onSuccess { result ->
-                AppUpdateManager.evaluateSettings(result.settings)?.let { updateInfo ->
+            coroutineScope {
+                val firestoreDeferred = async { userRepo.fetchAppSettingsOnce(preferServer = false) }
+                val githubDeferred = async { AppUpdateManager.fetchGitHubUpdateMetadata() }
+
+                val firestoreSettings = firestoreDeferred.await().getOrNull()?.settings
+                val githubMeta = githubDeferred.await().getOrNull()
+
+                AppUpdateManager.evaluateBestUpdate(
+                    firestoreSettings = firestoreSettings,
+                    githubMetadata = githubMeta
+                )?.let { updateInfo ->
                     _appUpdateState.value = AppUpdateState.UpdateAvailable(updateInfo)
                 }
             }
         }
+        // Keep real-time Firestore appConfig/global listener active without clobbering a newer GitHub release
         viewModelScope.launch {
             appSettingsState.collect { settings ->
-                val updateInfo = AppUpdateManager.evaluateSettings(settings)
-                if (updateInfo != null) {
-                    _appUpdateState.value = AppUpdateState.UpdateAvailable(updateInfo)
-                } else if (_appUpdateState.value is AppUpdateState.UpdateAvailable) {
+                val firestoreUpdate = AppUpdateManager.evaluateSettings(settings)
+                val existing = (_appUpdateState.value as? AppUpdateState.UpdateAvailable)?.info
+                if (firestoreUpdate != null) {
+                    val merged = if (existing != null && existing.latestVersionCode > firestoreUpdate.latestVersionCode) {
+                        existing
+                    } else {
+                        firestoreUpdate
+                    }
+                    _appUpdateState.value = AppUpdateState.UpdateAvailable(merged)
+                } else if (existing != null && existing.source == com.example.core.UpdateSource.FIRESTORE) {
                     _appUpdateState.value = AppUpdateState.UpToDate(AppUpdateManager.currentVersionName)
                 }
             }
@@ -538,31 +556,51 @@ class CircleViewModel(
         if (_appUpdateState.value is AppUpdateState.Checking) return
         viewModelScope.launch {
             _appUpdateState.value = AppUpdateState.Checking
-            userRepo.fetchAppSettingsOnce(preferServer = true)
-                .onSuccess { result ->
-                    val updateInfo = AppUpdateManager.evaluateSettings(result.settings)
-                    if (updateInfo != null) {
-                        _updatePromptDismissed.value = false
-                        _appUpdateState.value = AppUpdateState.UpdateAvailable(updateInfo)
-                    } else if (!result.existsInRemote) {
-                        _appUpdateState.value = AppUpdateState.UpToDate(AppUpdateManager.currentVersionName)
-                        showMessage("Circle v${AppUpdateManager.currentVersionName} (#${AppUpdateManager.currentVersionCode}) — no remote update published yet.")
-                    } else {
-                        _appUpdateState.value = AppUpdateState.UpToDate(AppUpdateManager.currentVersionName)
-                        showMessage("Circle v${AppUpdateManager.currentVersionName} (#${AppUpdateManager.currentVersionCode}) is up to date.")
-                    }
+            coroutineScope {
+                val firestoreDeferred = async { userRepo.fetchAppSettingsOnce(preferServer = true) }
+                val githubDeferred = async { AppUpdateManager.fetchGitHubUpdateMetadata() }
+
+                val firestoreResult = firestoreDeferred.await()
+                val githubResult = githubDeferred.await()
+
+                val firestoreSettings = firestoreResult.getOrNull()?.settings
+                val githubMeta = githubResult.getOrNull()
+
+                val bestUpdate = AppUpdateManager.evaluateBestUpdate(
+                    firestoreSettings = firestoreSettings,
+                    githubMetadata = githubMeta
+                )
+
+                if (bestUpdate != null) {
+                    _updatePromptDismissed.value = false
+                    _appUpdateState.value = AppUpdateState.UpdateAvailable(bestUpdate)
+                    return@coroutineScope
                 }
-                .onFailure {
-                    // Fallback to latest cached update if already known; otherwise inform user cleanly
-                    val cachedInfo = AppUpdateManager.evaluateSettings(appSettingsState.value)
-                    if (cachedInfo != null) {
-                        _updatePromptDismissed.value = false
-                        _appUpdateState.value = AppUpdateState.UpdateAvailable(cachedInfo)
-                    } else {
-                        _appUpdateState.value = AppUpdateState.Error("Offline or update server unreachable.")
-                        showMessage("Could not reach the update server right now. Check your internet connection and try again.")
-                    }
+
+                // Fallback to cached Firestore settings if live fetch failed
+                val cachedUpdate = AppUpdateManager.evaluateSettings(appSettingsState.value)
+                if (cachedUpdate != null) {
+                    _updatePromptDismissed.value = false
+                    _appUpdateState.value = AppUpdateState.UpdateAvailable(cachedUpdate)
+                    return@coroutineScope
                 }
+
+                val githubSucceeded = githubResult.isSuccess
+                val firestoreHasPublishedConfig = firestoreResult.getOrNull()?.existsInRemote == true &&
+                    (firestoreSettings?.latestVersionCode ?: 0L) > 0L &&
+                    !firestoreSettings?.updateDownloadUrl.isNullOrBlank()
+
+                if (githubSucceeded || firestoreHasPublishedConfig) {
+                    _appUpdateState.value = AppUpdateState.UpToDate(AppUpdateManager.currentVersionName)
+                    showMessage("Circle v${AppUpdateManager.currentVersionName} (#${AppUpdateManager.currentVersionCode}) is up to date.")
+                } else {
+                    val githubError = githubResult.exceptionOrNull()?.message
+                    val firestoreError = firestoreResult.exceptionOrNull()?.message
+                    val diagnostic = githubError ?: firestoreError ?: "Could not reach the update feed."
+                    _appUpdateState.value = AppUpdateState.Error(diagnostic)
+                    showMessage(diagnostic)
+                }
+            }
         }
     }
 
@@ -590,7 +628,7 @@ class CircleViewModel(
             showMessage("No valid HTTPS update link is configured for this release yet.")
             return
         }
-        // If it's a web release page (e.g., GitHub releases page), open it cleanly in the browser.
+        // Only fall back immediately to browser if the link is neither an APK, a ZIP, nor a GitHub Release URL
         if (!info.isDirectApkLink) {
             AppUpdateManager.openUpdateLink(context, info.downloadUrl)
                 .onFailure { err -> showMessage(err.message ?: "Unable to open update link.") }
@@ -599,16 +637,22 @@ class CircleViewModel(
         if (_updateDownloadState.value is AppUpdateDownloadState.Downloading) return
         updateDownloadJob?.cancel()
         updateDownloadJob = viewModelScope.launch {
-            _updateDownloadState.value = AppUpdateDownloadState.Downloading(0f, 0L, -1L)
+            _updateDownloadState.value = AppUpdateDownloadState.Downloading(
+                progress = 0f,
+                downloadedBytes = 0L,
+                totalBytes = -1L,
+                statusLabel = "Connecting to release server..."
+            )
             AppUpdateManager.downloadApkUpdate(
                 context = appContext,
                 url = info.downloadUrl,
                 versionCode = info.latestVersionCode,
-                onProgress = { progress, downloaded, total ->
+                onProgress = { progress, downloaded, total, statusLabel ->
                     _updateDownloadState.value = AppUpdateDownloadState.Downloading(
                         progress = progress,
                         downloadedBytes = downloaded,
-                        totalBytes = total
+                        totalBytes = total,
+                        statusLabel = statusLabel
                     )
                 }
             ).onSuccess { apkFile ->
