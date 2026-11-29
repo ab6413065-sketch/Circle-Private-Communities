@@ -24,10 +24,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PersonAdd
@@ -103,7 +107,8 @@ fun HomeScreen(
     onOpenCommunity: (String) -> Unit,
     onOpenPrivateChat: (String) -> Unit,
     onNavigateToMessenger: () -> Unit,
-    onNavigateToCreate: (Int) -> Unit
+    onNavigateToCreate: (Int) -> Unit,
+    onNavigateToProfile: () -> Unit = {}
 ) {
     val unifiedFeed by viewModel.unifiedFeedState.collectAsStateWithLifecycle()
     val storyGroups by viewModel.storyGroupsState.collectAsStateWithLifecycle()
@@ -193,6 +198,17 @@ fun HomeScreen(
     if (showNotificationsSheet) {
         val notificationsState by viewModel.notificationsState.collectAsStateWithLifecycle()
         val notifications = (notificationsState as? UiState.Success)?.data ?: emptyList()
+        var notifFilter by remember { mutableIntStateOf(0) } // 0 = All, 1 = Unread, 2 = Social, 3 = Chats
+        val filteredNotifs = remember(notifications, notifFilter) {
+            when (notifFilter) {
+                1 -> notifications.filter { !it.read }
+                2 -> notifications.filter {
+                    it.type in listOf("LIKE", "COMMENT", "REPLY", "FRIEND_REQUEST", "FRIEND_ACCEPTED", "FOLLOW", "STORY_REACTION", "STORY_REPLY", "POST")
+                }
+                3 -> notifications.filter { it.type in listOf("MESSAGE", "COMMUNITY_MESSAGE", "INVITE") }
+                else -> notifications
+            }
+        }
         ModalBottomSheet(onDismissRequest = { showNotificationsSheet = false }) {
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
                 Row(
@@ -200,9 +216,19 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Notifications", style = MaterialTheme.typography.headlineMedium)
+                    Column {
+                        Text("Notifications", style = MaterialTheme.typography.headlineMedium)
+                        Text(
+                            text = if (unreadNotifCount > 0) "$unreadNotifCount unread updates" else "All caught up",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     if (unreadNotifCount > 0) {
-                        TextButton(onClick = { viewModel.markAllNotificationsRead() }) {
+                        TextButton(
+                            onClick = { viewModel.markAllNotificationsRead() },
+                            modifier = Modifier.testTag("notifications_mark_all_read")
+                        ) {
                             Icon(Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Mark all read")
@@ -210,46 +236,160 @@ fun HomeScreen(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                if (notifications.isEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val chips = listOf("All", "Unread ($unreadNotifCount)", "Social", "Chats")
+                    items(chips.size) { idx ->
+                        FilterChip(
+                            selected = notifFilter == idx,
+                            onClick = { notifFilter = idx },
+                            label = { Text(chips[idx], style = MaterialTheme.typography.labelMedium) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                if (filteredNotifs.isEmpty()) {
                     Text(
-                        "You're all caught up. Likes, comments, friend requests, messages, and community alerts appear here.",
+                        if (notifFilter == 1) "No unread notifications right now."
+                        else "You're all caught up. Likes, comments, story reactions, friend requests, messages, and community alerts appear here.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = 24.dp)
                     )
                 } else {
                     LazyColumn(
-                        modifier = Modifier.fillMaxWidth().height(340.dp),
+                        modifier = Modifier.fillMaxWidth().height(380.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(bottom = 24.dp)
                     ) {
-                        items(notifications, key = { it.id }) { notif ->
+                        items(filteredNotifs, key = { it.id }) { notif ->
+                            val (typeIcon, typeTint) = when (notif.type.uppercase()) {
+                                "LIKE" -> Icons.Default.Favorite to CrimsonError
+                                "COMMENT", "REPLY" -> Icons.Default.ChatBubble to MaterialTheme.colorScheme.primary
+                                "FRIEND_REQUEST", "FRIEND_ACCEPTED", "FOLLOW" -> Icons.Default.PersonAdd to RoyalEmeraldBright
+                                "STORY_REACTION", "STORY_REPLY" -> Icons.Default.AutoAwesome to ChampagneGoldBright
+                                "MESSAGE" -> Icons.Default.ChatBubble to MaterialTheme.colorScheme.secondary
+                                "COMMUNITY_MESSAGE", "INVITE" -> Icons.Default.Groups to MaterialTheme.colorScheme.primary
+                                "ANNOUNCEMENT" -> Icons.Default.Campaign to ChampagneGoldBright
+                                else -> Icons.Default.Notifications to MaterialTheme.colorScheme.primary
+                            }
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = if (notif.read) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                                else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                color = if (notif.read) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (notif.read) MaterialTheme.colorScheme.outlineVariant else MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                                ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { viewModel.markNotificationRead(notif.id) }
+                                    .clickable {
+                                        viewModel.markNotificationRead(notif.id)
+                                        showNotificationsSheet = false
+                                        when (notif.type.uppercase()) {
+                                            "MESSAGE" -> {
+                                                if (!notif.targetId.isNullOrBlank()) onOpenPrivateChat(notif.targetId)
+                                                else onNavigateToMessenger()
+                                            }
+                                            "INVITE", "COMMUNITY_MESSAGE" -> {
+                                                val commId = notif.secondaryTargetId ?: notif.targetId
+                                                if (!commId.isNullOrBlank()) onOpenCommunity(commId)
+                                                else onNavigateToMessenger()
+                                            }
+                                            "FRIEND_REQUEST", "FRIEND_ACCEPTED", "FOLLOW" -> onNavigateToProfile()
+                                            "STORY_REACTION", "STORY_REPLY" -> {
+                                                if (storyGroupsByAuthor.containsKey(viewModel.currentUserId)) {
+                                                    viewingStoryAuthorId = viewModel.currentUserId
+                                                }
+                                            }
+                                            "COMMENT", "REPLY", "LIKE" -> {
+                                                if (!notif.secondaryTargetId.isNullOrBlank()) {
+                                                    onOpenCommunity(notif.secondaryTargetId)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .testTag("notification_item_${notif.id}")
                             ) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(notif.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                        RolePill(notif.type)
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(modifier = Modifier.size(44.dp)) {
+                                        UserAvatar(
+                                            displayName = notif.senderName.ifBlank { "CIRCLE" },
+                                            avatarData = notif.senderAvatarData,
+                                            size = 40.dp
+                                        )
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.surface,
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .align(Alignment.BottomEnd)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = typeIcon,
+                                                    contentDescription = null,
+                                                    tint = typeTint,
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                            }
+                                        }
                                     }
-                                    if (notif.body.isNotBlank()) {
-                                        Text(notif.body, style = MaterialTheme.typography.bodySmall)
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = notif.title,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = if (notif.read) FontWeight.Medium else FontWeight.Bold,
+                                                modifier = Modifier.weight(1f),
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (!notif.read) {
+                                                Spacer(Modifier.width(6.dp))
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(8.dp)
+                                                        .clip(CircleShape)
+                                                        .background(MaterialTheme.colorScheme.primary)
+                                                )
+                                            }
+                                        }
+                                        if (notif.body.isNotBlank()) {
+                                            Text(
+                                                text = notif.body,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                formatTimestampShort(notif.createdAt),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            if (notif.senderUsername.isNotBlank()) {
+                                                Text(
+                                                    "@${notif.senderUsername}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        }
                                     }
-                                    Text(
-                                        formatTimestampShort(notif.createdAt),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
                                 }
                             }
                         }
@@ -821,6 +961,10 @@ fun HomeScreen(
                     onLikeClick = {
                         item.socialPost?.let { viewModel.toggleSocialLike(it) }
                         item.communityPost?.let { viewModel.toggleLike(it) }
+                    },
+                    onDoubleTapLike = {
+                        item.socialPost?.let { viewModel.likeSocialPostIfNeeded(it) }
+                        item.communityPost?.let { viewModel.likeCommunityPostIfNeeded(it) }
                     },
                     onCommentClick = {
                         activeCommentItem = item

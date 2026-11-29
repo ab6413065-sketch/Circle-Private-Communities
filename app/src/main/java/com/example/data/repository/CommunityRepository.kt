@@ -958,6 +958,36 @@ class CommunityRepository(private val db: FirebaseFirestore) {
         ).await()
     }
 
+    /**
+     * Idempotent like used by double-tap-to-like on community posts.
+     * Returns true if newly liked, false if already liked (prevents duplicate likes).
+     */
+    suspend fun ensurePostLiked(post: CommunityPost): Result<Boolean> = runCatching {
+        val uid = requireUid()
+        if (post.likedByUids.contains(uid)) return@runCatching false
+        val ref = db.collection("communities").document(post.communityId).collection("posts").document(post.id)
+        db.runTransaction { tx ->
+            val snap = tx.get(ref)
+            val currentLikes = (snap.get("likedByUids") as? List<*>)
+                ?.filterIsInstance<String>()
+                ?: post.likedByUids
+            if (currentLikes.contains(uid)) {
+                false
+            } else {
+                val updated = (currentLikes + uid).distinct()
+                tx.update(
+                    ref,
+                    mapOf(
+                        "likedByUids" to updated,
+                        "likeCount" to updated.size.toLong(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                true
+            }
+        }.await()
+    }
+
     suspend fun togglePinPost(communityId: String, postId: String, pinned: Boolean): Result<Unit> = runCatching {
         db.collection("communities").document(communityId).collection("posts").document(postId)
             .update(mapOf("pinned" to pinned, "updatedAt" to FieldValue.serverTimestamp())).await()

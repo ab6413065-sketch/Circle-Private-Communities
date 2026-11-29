@@ -239,6 +239,36 @@ class SocialGraphAndFeedRepository(private val db: FirebaseFirestore) {
         ).await()
     }
 
+    /**
+     * Idempotent like used by Instagram-style double-tap.
+     * Returns true if a new like was added, false if the user had already liked the post.
+     */
+    suspend fun ensureSocialPostLiked(post: SocialPost): Result<Boolean> = runCatching {
+        val uid = requireUid()
+        if (post.likedByUids.contains(uid)) return@runCatching false
+        val postRef = db.collection("socialPosts").document(post.id)
+        db.runTransaction { tx ->
+            val snap = tx.get(postRef)
+            val currentLikes = (snap.get("likedByUids") as? List<*>)
+                ?.filterIsInstance<String>()
+                ?: post.likedByUids
+            if (currentLikes.contains(uid)) {
+                false
+            } else {
+                val updated = (currentLikes + uid).distinct()
+                tx.update(
+                    postRef,
+                    mapOf(
+                        "likedByUids" to updated,
+                        "likeCount" to updated.size.toLong(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                true
+            }
+        }.await()
+    }
+
     suspend fun voteSocialPoll(post: SocialPost, optionIndex: Int): Result<Unit> = runCatching {
         val uid = requireUid()
         val updatedVotes = post.pollVotes.toMutableMap()

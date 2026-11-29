@@ -456,10 +456,13 @@ data class NotificationItem(
     val recipientId: String = "",
     val senderId: String = "",
     val senderName: String = "",
-    val type: String = "INFO", // FRIEND_REQUEST, FRIEND_ACCEPTED, LIKE, COMMENT, REPLY, MENTION, MESSAGE, INVITE, ANNOUNCEMENT, FOLLOW, SHARE
+    val senderUsername: String = "",
+    val senderAvatarData: String? = null,
+    val type: String = "INFO", // FRIEND_REQUEST, FRIEND_ACCEPTED, LIKE, COMMENT, REPLY, STORY_REACTION, STORY_REPLY, MENTION, MESSAGE, COMMUNITY_MESSAGE, INVITE, ANNOUNCEMENT, FOLLOW, SHARE
     val title: String = "",
     val body: String = "",
     val targetId: String? = null,
+    val secondaryTargetId: String? = null,
     val read: Boolean = false,
     val createdAt: Timestamp? = null
 )
@@ -520,12 +523,78 @@ data class AdminAuditLog(
     @DocumentId val id: String = "",
     val adminUid: String = "",
     val adminName: String = "",
+    val adminRole: String = "SUPER_ADMIN",
     val action: String = "",
     val targetType: String = "",
     val targetId: String = "",
     val reason: String = "",
     val result: String = "SUCCESS",
     val createdAt: Timestamp? = null
+)
+
+object AdminRoleType {
+    const val SUPER_ADMIN = "SUPER_ADMIN"
+    const val CO_SUPER_ADMIN = "CO_SUPER_ADMIN"
+    const val APP_CONTROLLER = "APP_CONTROLLER"
+}
+
+@Keep
+@IgnoreExtraProperties
+data class AdminRoleAssignment(
+    @DocumentId val id: String = "",
+    val targetUid: String = "",
+    val targetDisplayName: String = "",
+    val targetUsername: String = "",
+    val targetEmail: String = "",
+    val role: String = AdminRoleType.APP_CONTROLLER, // CO_SUPER_ADMIN or APP_CONTROLLER
+    val active: Boolean = true,
+    val assignedByUid: String = "",
+    val assignedByName: String = "",
+    val viewReports: Boolean = true,
+    val reviewReports: Boolean = true,
+    val moderatePosts: Boolean = false,
+    val moderateComments: Boolean = false,
+    val manageCommunities: Boolean = false,
+    val reviewReportedUsers: Boolean = false,
+    val issueWarnings: Boolean = false,
+    val suspendUsers: Boolean = false,
+    val reviewModerationActivity: Boolean = false,
+    val manageAnnouncements: Boolean = false,
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+) {
+    fun hasAnyPermission(): Boolean =
+        viewReports || reviewReports || moderatePosts || moderateComments ||
+            manageCommunities || reviewReportedUsers || issueWarnings ||
+            suspendUsers || reviewModerationActivity || manageAnnouncements
+
+    fun enabledPermissionLabels(): List<String> = buildList {
+        if (viewReports) add("View Reports")
+        if (reviewReports) add("Review Reports")
+        if (moderatePosts) add("Moderate Posts")
+        if (moderateComments) add("Moderate Comments")
+        if (manageCommunities) add("Manage Communities")
+        if (reviewReportedUsers) add("Review Reported Users")
+        if (issueWarnings) add("Issue Warnings")
+        if (suspendUsers) add("Suspend Users")
+        if (reviewModerationActivity) add("Moderation Activity")
+        if (manageAnnouncements) add("Manage Announcements")
+    }
+}
+
+sealed interface AdminAccessLevel {
+    data object None : AdminAccessLevel
+    data object OwnerSuperAdmin : AdminAccessLevel
+    data class CoSuperAdmin(val assignment: AdminRoleAssignment) : AdminAccessLevel
+    data class AppController(val assignment: AdminRoleAssignment) : AdminAccessLevel
+}
+
+data class AiChatMessage(
+    val id: String,
+    val isUser: Boolean,
+    val text: String,
+    val isStreaming: Boolean = false,
+    val timestampMs: Long = System.currentTimeMillis()
 )
 
 // AI Studio Enums

@@ -34,6 +34,26 @@ service cloud.firestore {
       );
     }
 
+    function hasActiveAdminRole() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/adminRoles/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/adminRoles/$(request.auth.uid)).data.active == true;
+    }
+
+    function hasDelegatedPermission(perm) {
+      return hasActiveAdminRole() &&
+        (perm in get(/databases/$(database)/documents/adminRoles/$(request.auth.uid)).data) &&
+        get(/databases/$(database)/documents/adminRoles/$(request.auth.uid)).data[perm] == true;
+    }
+
+    function isProtectedOwner(uid) {
+      return exists(/databases/$(database)/documents/superAdmins/$(uid)) || (
+        exists(/databases/$(database)/documents/users/$(uid)) &&
+        'email' in get(/databases/$(database)/documents/users/$(uid)).data &&
+        get(/databases/$(database)/documents/users/$(uid)).data.email == 'ab6413065@gmail.com'
+      );
+    }
+
     function userDocExists() {
       return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
     }
@@ -186,11 +206,31 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
+    // DELEGATED ADMIN ROLES (CO-SUPER ADMINS & APP CONTROLLERS — OWNER ONLY)
+    // -------------------------------------------------------------------------
+    match /adminRoles/{uid} {
+      allow get: if isSelf(uid) || isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create, update: if isSuperAdmin() &&
+        !isProtectedOwner(uid) &&
+        request.resource.data.targetUid == uid &&
+        request.resource.data.role in ['CO_SUPER_ADMIN', 'APP_CONTROLLER'] &&
+        request.resource.data.active is bool;
+      allow delete: if isSuperAdmin() && !isProtectedOwner(uid);
+    }
+
+    // -------------------------------------------------------------------------
     // USERS (PRIVATE PII + SUBCOLLECTIONS)
     // -------------------------------------------------------------------------
     match /users/{userId} {
-      allow get: if isSelf(userId) || isSuperAdmin();
-      allow list: if isSuperAdmin();
+      allow get: if isSelf(userId) || isSuperAdmin() ||
+        hasDelegatedPermission('reviewReportedUsers') ||
+        hasDelegatedPermission('issueWarnings') ||
+        hasDelegatedPermission('suspendUsers');
+      allow list: if isSuperAdmin() ||
+        hasDelegatedPermission('reviewReportedUsers') ||
+        hasDelegatedPermission('issueWarnings') ||
+        hasDelegatedPermission('suspendUsers');
 
       allow create: if isSelf(userId) &&
         request.resource.data.userId == userId &&
@@ -201,6 +241,13 @@ service cloud.firestore {
         request.resource.data.displayName.size() <= 80;
 
       allow update: if isSuperAdmin() || (
+        // Delegated Co-Super Admin / App Controller moderation (owner strictly protected)
+        !isProtectedOwner(userId) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'warningCount', 'moderationReason', 'updatedAt']) && (
+          (hasDelegatedPermission('suspendUsers') && request.resource.data.status in ['ACTIVE', 'SUSPENDED']) ||
+          (hasDelegatedPermission('issueWarnings') && request.resource.data.status == resource.data.status)
+        )
+      ) || (
         isSelf(userId) &&
         request.resource.data.userId == resource.data.userId &&
         (!('status' in resource.data)
@@ -218,7 +265,7 @@ service cloud.firestore {
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['followersCount', 'friendsCount', 'updatedAt'])
       );
 
-      allow delete: if isSelf(userId) || isSuperAdmin();
+      allow delete: if isSelf(userId) || (isSuperAdmin() && !isProtectedOwner(userId));
 
       match /memberships/{communityId} {
         allow read: if isSelf(userId) || isSuperAdmin();
@@ -277,10 +324,18 @@ service cloud.firestore {
       }
 
       match /notifications/{notificationId} {
-        allow read, update, delete: if isSelf(userId) || isSuperAdmin();
+        allow read, delete: if isSelf(userId) || isSuperAdmin();
         allow create: if isSignedIn() && isActiveUser() &&
+          request.auth.uid != userId &&
           request.resource.data.recipientId == userId &&
           request.resource.data.senderId == request.auth.uid;
+        allow update: if isSelf(userId) || isSuperAdmin() || (
+          isSignedIn() && isActiveUser() &&
+          request.auth.uid != userId &&
+          resource.data.senderId == request.auth.uid &&
+          request.resource.data.senderId == request.auth.uid &&
+          request.resource.data.recipientId == userId
+        );
       }
     }
 
@@ -335,9 +390,11 @@ service cloud.firestore {
     // SOCIAL FEED POSTS, SHORT VIDEOS & POLLS
     // -------------------------------------------------------------------------
     match /socialPosts/{postId} {
-      allow get: if isSignedIn() && resource != null && canReadSocialPost(resource.data);
+      allow get: if isSignedIn() && resource != null && (canReadSocialPost(resource.data) || hasDelegatedPermission('moderatePosts') || hasDelegatedPermission('viewReports'));
       allow list: if isSignedIn() && (
         isSuperAdmin() ||
+        hasDelegatedPermission('moderatePosts') ||
+        hasDelegatedPermission('viewReports') ||
         resource.data.audience == 'PUBLIC' ||
         resource.data.authorId == request.auth.uid ||
         (resource.data.audience == 'FRIENDS' && isFriendOf(resource.data.authorId))
@@ -359,12 +416,15 @@ service cloud.firestore {
         )
       );
 
-      allow delete: if isSuperAdmin() || (isSignedIn() && resource.data.authorId == request.auth.uid);
+      allow delete: if isSuperAdmin() || hasDelegatedPermission('moderatePosts') || (isSignedIn() && resource.data.authorId == request.auth.uid);
 
       match /comments/{commentId} {
-        allow read: if isSignedIn() &&
-          exists(/databases/$(database)/documents/socialPosts/$(postId)) &&
-          canReadSocialPost(get(/databases/$(database)/documents/socialPosts/$(postId)).data);
+        allow read: if isSignedIn() && (
+          hasDelegatedPermission('moderateComments') ||
+          hasDelegatedPermission('viewReports') ||
+          (exists(/databases/$(database)/documents/socialPosts/$(postId)) &&
+            canReadSocialPost(get(/databases/$(database)/documents/socialPosts/$(postId)).data))
+        );
         allow create: if isSignedIn() && isActiveUser() &&
           request.resource.data.authorId == request.auth.uid &&
           exists(/databases/$(database)/documents/socialPosts/$(postId)) &&
@@ -372,6 +432,7 @@ service cloud.firestore {
           (!('commentsEnabled' in get(/databases/$(database)/documents/socialPosts/$(postId)).data) ||
             get(/databases/$(database)/documents/socialPosts/$(postId)).data.commentsEnabled == true);
         allow delete: if isSuperAdmin() ||
+          hasDelegatedPermission('moderateComments') ||
           (isSignedIn() && resource.data.authorId == request.auth.uid) ||
           (isSignedIn() && exists(/databases/$(database)/documents/socialPosts/$(postId)) &&
             get(/databases/$(database)/documents/socialPosts/$(postId)).data.authorId == request.auth.uid);
@@ -413,11 +474,12 @@ service cloud.firestore {
     match /communities/{communityId} {
       allow get: if isSignedIn() && (
         isSuperAdmin() ||
+        hasDelegatedPermission('manageCommunities') ||
         (resource != null && resource.data.visibility == 'PUBLIC') ||
         isCommunityMember(communityId) ||
         isCommunityOwner(communityId)
       );
-      allow list: if isSuperAdmin() || (
+      allow list: if isSuperAdmin() || hasDelegatedPermission('manageCommunities') || (
         isSignedIn() &&
         resource.data.visibility == 'PUBLIC' &&
         resource.data.status == 'ACTIVE'
@@ -433,6 +495,9 @@ service cloud.firestore {
         request.resource.data.name.size() <= 100;
 
       allow update: if isSuperAdmin() || (
+        hasDelegatedPermission('manageCommunities') &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'adminOnlyMode', 'allowMembersToAddMembers', 'updatedAt'])
+      ) || (
         isCommunityAdmin(communityId) &&
         isActiveUser() &&
         request.resource.data.ownerId == resource.data.ownerId &&
@@ -540,14 +605,16 @@ service cloud.firestore {
         );
 
         allow delete: if isSuperAdmin() ||
+          hasDelegatedPermission('moderatePosts') ||
           isCommunityModerator(communityId) ||
           ((isCommunityMember(communityId) || isCommunityOwner(communityId)) && resource.data.authorId == request.auth.uid);
 
         match /comments/{commentId} {
-          allow read: if isCommunityMember(communityId) || isCommunityOwner(communityId) || isSuperAdmin();
+          allow read: if isCommunityMember(communityId) || isCommunityOwner(communityId) || isSuperAdmin() || hasDelegatedPermission('moderateComments');
           allow create: if canMemberPostOrChat(communityId) && isActiveUser() &&
             request.resource.data.authorId == request.auth.uid;
           allow delete: if isSuperAdmin() ||
+            hasDelegatedPermission('moderateComments') ||
             isCommunityModerator(communityId) ||
             ((isCommunityMember(communityId) || isCommunityOwner(communityId)) && resource.data.authorId == request.auth.uid);
         }
@@ -641,12 +708,18 @@ service cloud.firestore {
     // SAFETY REPORTS & APPEALS
     // -------------------------------------------------------------------------
     match /reports/{reportId} {
-      allow get: if isSuperAdmin() || (isSignedIn() && resource != null && resource.data.reporterId == request.auth.uid);
-      allow list: if isSuperAdmin() || (isSignedIn() && resource.data.reporterId == request.auth.uid);
+      allow get: if isSuperAdmin() ||
+        hasDelegatedPermission('viewReports') ||
+        hasDelegatedPermission('reviewReports') ||
+        (isSignedIn() && resource != null && resource.data.reporterId == request.auth.uid);
+      allow list: if isSuperAdmin() ||
+        hasDelegatedPermission('viewReports') ||
+        hasDelegatedPermission('reviewReports') ||
+        (isSignedIn() && resource.data.reporterId == request.auth.uid);
       allow create: if isSignedIn() &&
         request.resource.data.reporterId == request.auth.uid &&
         request.resource.data.status == 'PENDING';
-      allow update: if isSuperAdmin() || (
+      allow update: if isSuperAdmin() || hasDelegatedPermission('reviewReports') || (
         isSignedIn() &&
         resource.data.reporterId == request.auth.uid &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['appealText', 'updatedAt'])
@@ -659,7 +732,7 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     match /globalAnnouncements/{announcementId} {
       allow read: if isSignedIn();
-      allow write: if isSuperAdmin();
+      allow write: if isSuperAdmin() || hasDelegatedPermission('manageAnnouncements');
     }
 
     match /appConfig/{docId} {
@@ -668,11 +741,11 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // IMMUTABLE SUPER ADMIN AUDIT LOGS
+    // IMMUTABLE ADMIN & MODERATION AUDIT LOGS
     // -------------------------------------------------------------------------
     match /adminAuditLogs/{logId} {
-      allow read: if isSuperAdmin();
-      allow create: if isSuperAdmin() && request.resource.data.adminUid == request.auth.uid;
+      allow read: if isSuperAdmin() || hasDelegatedPermission('reviewModerationActivity');
+      allow create: if (isSuperAdmin() || hasActiveAdminRole()) && request.resource.data.adminUid == request.auth.uid;
       allow update, delete: if false;
     }
   }

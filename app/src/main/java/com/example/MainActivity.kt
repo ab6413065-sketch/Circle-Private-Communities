@@ -89,6 +89,7 @@ const val APP_VERSION = BuildConfig.VERSION_NAME
 private data class NotificationLaunchTarget(
     val type: String,
     val targetId: String?,
+    val secondaryTargetId: String?,
     val notificationId: String?
 )
 
@@ -180,9 +181,16 @@ class MainActivity : ComponentActivity() {
             ?.takeIf { it.isNotBlank() } ?: return null
         val targetId = intent.getStringExtra(CircleNotificationManager.EXTRA_NOTIF_TARGET_ID)
             ?.takeIf { it.isNotBlank() }
+        val secondaryTargetId = intent.getStringExtra(CircleNotificationManager.EXTRA_NOTIF_SECONDARY_ID)
+            ?.takeIf { it.isNotBlank() }
         val notifId = intent.getStringExtra(CircleNotificationManager.EXTRA_NOTIF_ID)
             ?.takeIf { it.isNotBlank() }
-        return NotificationLaunchTarget(type = type, targetId = targetId, notificationId = notifId)
+        return NotificationLaunchTarget(
+            type = type,
+            targetId = targetId,
+            secondaryTargetId = secondaryTargetId,
+            notificationId = notifId
+        )
     }
 }
 
@@ -282,12 +290,14 @@ private fun CircleAuthenticatedApp(
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val profileState by viewModel.userProfileState.collectAsStateWithLifecycle()
     val isSuperAdmin by viewModel.isSuperAdmin.collectAsStateWithLifecycle()
+    val adminAccessLevel by viewModel.adminAccessLevel.collectAsStateWithLifecycle()
     val unreadMessagesCount by viewModel.unreadMessagesCount.collectAsStateWithLifecycle()
     val pendingFriendRequestsCount by viewModel.pendingFriendRequestsCount.collectAsStateWithLifecycle()
     val notificationsState by viewModel.notificationsState.collectAsStateWithLifecycle()
     val globalAnnouncementsState by viewModel.globalAnnouncementsState.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     val updatePromptDismissed by viewModel.updatePromptDismissed.collectAsStateWithLifecycle()
+    val updateDownloadState by viewModel.updateDownloadState.collectAsStateWithLifecycle()
 
     val currentProfile = (profileState as? UiState.Success)?.data
     var hasInitializedNotificationsBaseline by remember(currentUserId) { mutableStateOf(false) }
@@ -381,31 +391,53 @@ private fun CircleAuthenticatedApp(
                     navigateTopLevel(ROUTE_MESSAGES)
                 }
             }
-            "INVITE" -> {
-                if (!target.targetId.isNullOrBlank()) {
-                    navController.navigate("community/${target.targetId}")
+            "INVITE", "COMMUNITY_MESSAGE" -> {
+                val commId = target.secondaryTargetId ?: target.targetId
+                if (!commId.isNullOrBlank()) {
+                    navController.navigate("community/$commId")
                 } else {
                     navigateTopLevel(ROUTE_MESSAGES)
                 }
             }
+            "COMMENT", "REPLY", "LIKE" -> {
+                if (!target.secondaryTargetId.isNullOrBlank()) {
+                    navController.navigate("community/${target.secondaryTargetId}")
+                } else {
+                    navigateTopLevel(ROUTE_HOME)
+                }
+            }
             "FRIEND_REQUEST", "FRIEND_ACCEPTED", "FOLLOW" -> navigateTopLevel(ROUTE_PROFILE)
+            "STORY_REACTION", "STORY_REPLY" -> navigateTopLevel(ROUTE_HOME)
             else -> navigateTopLevel(ROUTE_HOME)
         }
         onConsumeNotificationTarget()
     }
 
-    // In-App Update Prompt (non-blocking unless Super Admin marks mandatory)
+    // In-App Update Prompt (direct in-app APK download + FileProvider PackageInstaller + browser fallback)
     val availableUpdate = (appUpdateState as? AppUpdateState.UpdateAvailable)?.info
     if (availableUpdate != null && (!updatePromptDismissed || availableUpdate.isMandatory)) {
         AppUpdateDialog(
             info = availableUpdate,
+            downloadState = updateDownloadState,
             onUpdateNow = {
+                viewModel.startInAppApkUpdate(context, availableUpdate)
+            },
+            onInstallDownloaded = {
+                viewModel.installDownloadedUpdate(context)
+            },
+            onCancelDownload = {
+                viewModel.cancelUpdateDownload()
+            },
+            onOpenInBrowser = {
                 AppUpdateManager.openUpdateLink(context, availableUpdate.downloadUrl)
                     .onFailure { err ->
                         viewModel.showMessage(err.message ?: "Unable to open update link.")
                     }
             },
-            onDismiss = { viewModel.dismissUpdatePrompt() },
+            onDismiss = {
+                viewModel.resetUpdateDownloadState()
+                viewModel.dismissUpdatePrompt()
+            },
             onLinkCopied = { viewModel.showMessage("Update link copied to clipboard!") }
         )
     }
@@ -497,7 +529,8 @@ private fun CircleAuthenticatedApp(
                                     onOpenCommunity = { commId -> navController.navigate("community/$commId") },
                                     onOpenPrivateChat = { chatId -> navController.navigate("private_chat/$chatId") },
                                     onNavigateToMessenger = { navigateTopLevel(ROUTE_MESSAGES) },
-                                    onNavigateToCreate = { mode -> navigateTopLevel("$ROUTE_CREATE?mode=$mode") }
+                                    onNavigateToCreate = { mode -> navigateTopLevel("$ROUTE_CREATE?mode=$mode") },
+                                    onNavigateToProfile = { navigateTopLevel(ROUTE_PROFILE) }
                                 )
                             }
                             composable(ROUTE_VIDEOS) {
@@ -575,6 +608,7 @@ private fun CircleAuthenticatedApp(
                                 SuperAdminScreen(
                                     adminUid = currentUserId,
                                     adminName = adminName,
+                                    accessLevel = adminAccessLevel,
                                     onBack = { navController.popBackStack() }
                                 )
                             }

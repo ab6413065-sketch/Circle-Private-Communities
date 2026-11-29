@@ -27,6 +27,7 @@ object CircleNotificationManager {
 
     const val EXTRA_NOTIF_TYPE = "circle_extra_notif_type"
     const val EXTRA_NOTIF_TARGET_ID = "circle_extra_notif_target_id"
+    const val EXTRA_NOTIF_SECONDARY_ID = "circle_extra_notif_secondary_id"
     const val EXTRA_NOTIF_ID = "circle_extra_notif_id"
 
     private const val PREFS_NAME = "circle_push_prefs"
@@ -105,8 +106,8 @@ object CircleNotificationManager {
         if (profile == null) return true
         if (!profile.pushEnabled) return false
         return when (type.uppercase()) {
-            "MESSAGE" -> profile.notifyMessages
-            "LIKE" -> profile.notifyLikes
+            "MESSAGE", "COMMUNITY_MESSAGE", "STORY_REPLY" -> profile.notifyMessages
+            "LIKE", "STORY_REACTION" -> profile.notifyLikes
             "COMMENT", "REPLY" -> profile.notifyComments
             "FRIEND_REQUEST", "FRIEND_ACCEPTED", "FOLLOW" -> profile.notifyFriendRequests
             "INVITE" -> profile.notifyInvites
@@ -118,8 +119,8 @@ object CircleNotificationManager {
     }
 
     fun channelForType(type: String): String = when (type.uppercase()) {
-        "MESSAGE" -> CHANNEL_MESSAGES
-        "INVITE" -> CHANNEL_COMMUNITIES
+        "MESSAGE", "STORY_REPLY" -> CHANNEL_MESSAGES
+        "INVITE", "COMMUNITY_MESSAGE" -> CHANNEL_COMMUNITIES
         "ANNOUNCEMENT", "UPDATE" -> CHANNEL_ANNOUNCEMENTS
         else -> CHANNEL_SOCIAL
     }
@@ -149,6 +150,7 @@ object CircleNotificationManager {
             title = item.title.ifBlank { "Circle Notification" },
             body = item.body.ifBlank { "You have a new update on Circle." },
             targetId = item.targetId,
+            secondaryTargetId = item.secondaryTargetId,
             firestoreNotificationId = item.id
         )
     }
@@ -180,6 +182,7 @@ object CircleNotificationManager {
         title: String,
         body: String,
         targetId: String? = null,
+        secondaryTargetId: String? = null,
         firestoreNotificationId: String? = null
     ): Boolean {
         if (!hasNotificationPermission(context)) return false
@@ -191,6 +194,9 @@ object CircleNotificationManager {
             putExtra(EXTRA_NOTIF_TYPE, type.uppercase())
             if (!targetId.isNullOrBlank()) {
                 putExtra(EXTRA_NOTIF_TARGET_ID, targetId)
+            }
+            if (!secondaryTargetId.isNullOrBlank()) {
+                putExtra(EXTRA_NOTIF_SECONDARY_ID, secondaryTargetId)
             }
             if (!firestoreNotificationId.isNullOrBlank()) {
                 putExtra(EXTRA_NOTIF_ID, firestoreNotificationId)

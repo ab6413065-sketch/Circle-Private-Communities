@@ -1050,6 +1050,7 @@ private fun CommunityFeedTab(
                                 memberships = memberships,
                                 onCommunityClick = {},
                                 onLikeClick = { viewModel.toggleLike(post) },
+                                onDoubleTapLike = { viewModel.likeCommunityPostIfNeeded(post) },
                                 onCommentClick = { onOpenComments(post) },
                                 onSaveClick = { viewModel.toggleSavePost(post, savedIds.contains(post.id)) },
                                 onPinClick = { viewModel.togglePinPost(post) },

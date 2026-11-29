@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,6 +62,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,6 +73,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -98,6 +101,7 @@ fun UnifiedPostCard(
     privateChats: List<PrivateChat> = emptyList(),
     onCommunityClick: (String) -> Unit,
     onLikeClick: () -> Unit,
+    onDoubleTapLike: (() -> Unit)? = null,
     onCommentClick: () -> Unit,
     onSaveClick: () -> Unit,
     onPinClick: (() -> Unit)? = null,
@@ -132,6 +136,18 @@ fun UnifiedPostCard(
     var showShareDialog by remember { mutableStateOf(false) }
     var showReportDialog by remember { mutableStateOf(false) }
     var showEditDialog by remember { mutableStateOf(false) }
+    var heartBurstTrigger by remember(item.id) { mutableIntStateOf(0) }
+
+    fun triggerDoubleTapLike() {
+        heartBurstTrigger++
+        if (!isLiked) {
+            if (onDoubleTapLike != null) {
+                onDoubleTapLike()
+            } else {
+                onLikeClick()
+            }
+        }
+    }
 
     if (showFullMedia && !item.mediaData.isNullOrBlank()) {
         FullScreenCloudMediaDialog(
@@ -410,7 +426,22 @@ fun UnifiedPostCard(
 
             if (item.caption.isNotBlank()) {
                 Spacer(Modifier.height(10.dp))
-                Text(item.caption, style = MaterialTheme.typography.bodyLarge)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(item.id, isLiked) {
+                            detectTapGestures(onDoubleTap = { triggerDoubleTapLike() })
+                        }
+                ) {
+                    Text(item.caption, style = MaterialTheme.typography.bodyLarge)
+                    if (!isVideo && !hasMediaImage) {
+                        DoubleTapHeartOverlay(
+                            burstTrigger = heartBurstTrigger,
+                            modifier = Modifier.matchParentSize(),
+                            heartSize = 72.dp
+                        )
+                    }
+                }
             }
 
             if (item.tags.isNotEmpty()) {
@@ -494,32 +525,53 @@ fun UnifiedPostCard(
                 }
             }
 
-            // Video, Photo, or Cloud File Media
+            // Video, Photo, or Cloud File Media with Instagram-style Double-Tap to Like
             if (isVideo) {
                 Spacer(Modifier.height(10.dp))
-                CircleInlineVideoPlayer(
-                    videoUrl = playableVideoUrl,
-                    thumbnailBase64 = item.mediaData,
-                    durationSec = item.videoDurationSec,
-                    defaultAspectRatio = if (item.postType == "SHORT_VIDEO") 4f / 5f else 16f / 9f,
-                    cornerRadius = 16.dp,
-                    onExpandFullscreen = { posMs: Long ->
-                        fullscreenVideoStartMs = posMs
-                        showVideoPlayer = true
-                    }
-                )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    CircleInlineVideoPlayer(
+                        videoUrl = playableVideoUrl,
+                        thumbnailBase64 = item.mediaData,
+                        durationSec = item.videoDurationSec,
+                        defaultAspectRatio = if (item.postType == "SHORT_VIDEO") 4f / 5f else 16f / 9f,
+                        cornerRadius = 16.dp,
+                        onExpandFullscreen = { posMs: Long ->
+                            fullscreenVideoStartMs = posMs
+                            showVideoPlayer = true
+                        },
+                        onDoubleTap = { triggerDoubleTapLike() }
+                    )
+                    DoubleTapHeartOverlay(
+                        burstTrigger = heartBurstTrigger,
+                        modifier = Modifier.matchParentSize()
+                    )
+                }
             } else if (hasMediaImage) {
                 Spacer(Modifier.height(10.dp))
-                CircleMediaImage(
-                    source = item.mediaData,
-                    contentDescription = "Post media",
-                    contentScale = ContentScale.Crop,
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(235.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .clickable { showFullMedia = true }
-                )
+                        .pointerInput(item.id, isLiked) {
+                            detectTapGestures(
+                                onTap = { showFullMedia = true },
+                                onDoubleTap = { triggerDoubleTapLike() }
+                            )
+                        }
+                        .testTag("post_photo_media_${item.id}")
+                ) {
+                    CircleMediaImage(
+                        source = item.mediaData,
+                        contentDescription = "Post media",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.matchParentSize()
+                    )
+                    DoubleTapHeartOverlay(
+                        burstTrigger = heartBurstTrigger,
+                        modifier = Modifier.matchParentSize()
+                    )
+                }
             }
 
             if (!item.fileUrl.isNullOrBlank()) {
@@ -587,6 +639,7 @@ fun PostCard(
     memberships: List<UserMembership>,
     onCommunityClick: (String) -> Unit,
     onLikeClick: () -> Unit,
+    onDoubleTapLike: (() -> Unit)? = null,
     onCommentClick: () -> Unit,
     onSaveClick: () -> Unit,
     onPinClick: () -> Unit,
@@ -605,6 +658,7 @@ fun PostCard(
         memberships = memberships,
         onCommunityClick = onCommunityClick,
         onLikeClick = onLikeClick,
+        onDoubleTapLike = onDoubleTapLike,
         onCommentClick = onCommentClick,
         onSaveClick = onSaveClick,
         onPinClick = onPinClick,

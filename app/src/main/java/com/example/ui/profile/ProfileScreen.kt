@@ -121,6 +121,7 @@ import com.example.core.CircleNotificationManager
 import com.example.core.CloudStorageUploader
 import com.example.core.MediaUtils
 import com.example.core.ThemePreferenceState
+import com.example.data.model.AdminAccessLevel
 import com.example.data.model.ProfileBadges
 import com.example.data.model.ProfileFrames
 import com.example.data.model.ProfileThemes
@@ -169,6 +170,8 @@ fun ProfileScreen(
 
     val profileState by viewModel.userProfileState.collectAsStateWithLifecycle()
     val isSuperAdmin by viewModel.isSuperAdmin.collectAsStateWithLifecycle()
+    val isOwnerSuperAdmin by viewModel.isOwnerSuperAdmin.collectAsStateWithLifecycle()
+    val adminAccessLevel by viewModel.adminAccessLevel.collectAsStateWithLifecycle()
     val membershipsState by viewModel.membershipsState.collectAsStateWithLifecycle()
     val mySocialPosts by viewModel.mySocialPostsState.collectAsStateWithLifecycle()
     val savedPostsState by viewModel.savedPostsState.collectAsStateWithLifecycle()
@@ -398,8 +401,17 @@ fun ProfileScreen(
                     fontWeight = FontWeight.Bold
                 )
 
-                // Super Admin Entry (Server-Verified Only)
-                if (isSuperAdmin) {
+                // Role-Aware Governance Console Entry (Server-Verified Only)
+                if (adminAccessLevel !is AdminAccessLevel.None) {
+                    val (consoleTitle, consoleSubtitle) = when (adminAccessLevel) {
+                        is AdminAccessLevel.OwnerSuperAdmin ->
+                            "Super Admin Dashboard" to "Owner Governance, Admin Roles, Moderation & Updates"
+                        is AdminAccessLevel.CoSuperAdmin ->
+                            "Co-Super Admin Console" to "Delegated Operations, Moderation & Communities"
+                        is AdminAccessLevel.AppController ->
+                            "App Controller Console" to "Scoped Safety Reports & Content Moderation"
+                        AdminAccessLevel.None -> "" to ""
+                    }
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -419,8 +431,8 @@ fun ProfileScreen(
                             Icon(Icons.Default.AdminPanelSettings, contentDescription = null, tint = Color(0xFFD6B26B), modifier = Modifier.size(28.dp))
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Super Admin Dashboard", style = MaterialTheme.typography.titleSmall, color = Color(0xFFF6ECDA), fontWeight = FontWeight.Bold)
-                                Text("Global Users, Communities, Moderation & Updates", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.8f))
+                                Text(consoleTitle, style = MaterialTheme.typography.titleSmall, color = Color(0xFFF6ECDA), fontWeight = FontWeight.Bold)
+                                Text(consoleSubtitle, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.8f))
                             }
                             Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color(0xFFD6B26B))
                         }
@@ -1605,7 +1617,12 @@ fun ProfileScreen(
                             fontWeight = FontWeight.Bold
                         )
                         if (profile.deactivated) RolePill("DEACTIVATED")
-                        if (isSuperAdmin) RolePill("FOUNDER")
+                        when (adminAccessLevel) {
+                            is AdminAccessLevel.OwnerSuperAdmin -> RolePill("FOUNDER")
+                            is AdminAccessLevel.CoSuperAdmin -> RolePill("CO_ADMIN")
+                            is AdminAccessLevel.AppController -> RolePill("CONTROLLER")
+                            AdminAccessLevel.None -> Unit
+                        }
                     }
                     Text(
                         text = profile.bio.ifBlank { "Tap Edit Profile to add your bio and interests." },

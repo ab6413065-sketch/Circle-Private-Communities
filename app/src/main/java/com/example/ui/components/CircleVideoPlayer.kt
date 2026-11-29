@@ -3,7 +3,9 @@ package com.example.ui.components
 import android.graphics.Outline
 import android.media.MediaPlayer
 import android.net.Uri
+import android.view.GestureDetector
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
@@ -13,6 +15,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,6 +63,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -173,6 +177,7 @@ fun CircleInlineVideoPlayer(
     cornerRadius: Dp = 16.dp,
     autoPlay: Boolean = false,
     onExpandFullscreen: ((Long) -> Unit)? = null,
+    onDoubleTap: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -285,6 +290,22 @@ fun CircleInlineVideoPlayer(
                             controller.setAnchorView(container)
                             videoView.setMediaController(controller)
 
+                            if (onDoubleTap != null) {
+                                val gestureDetector = GestureDetector(
+                                    ctx,
+                                    object : GestureDetector.SimpleOnGestureListener() {
+                                        override fun onDoubleTap(e: MotionEvent): Boolean {
+                                            onDoubleTap.invoke()
+                                            return true
+                                        }
+                                    }
+                                )
+                                videoView.setOnTouchListener { _, event ->
+                                    gestureDetector.onTouchEvent(event)
+                                    false
+                                }
+                            }
+
                             mediaControllerRef = controller
                             videoViewRef = videoView
 
@@ -379,18 +400,25 @@ fun CircleInlineVideoPlayer(
                 }
             }
 
-            // Idle tap-to-play overlay
+            // Idle tap-to-play & double-tap-to-like overlay
             if (!isActivated && playbackError == null) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color.Black.copy(alpha = 0.25f))
-                        .clickable {
-                            if (cleanUrl != null) {
-                                isActivated = true
-                            } else {
-                                onExpandFullscreen?.invoke(0L)
-                            }
+                        .pointerInput(cleanUrl, onDoubleTap) {
+                            detectTapGestures(
+                                onTap = {
+                                    if (cleanUrl != null) {
+                                        isActivated = true
+                                    } else {
+                                        onExpandFullscreen?.invoke(0L)
+                                    }
+                                },
+                                onDoubleTap = {
+                                    onDoubleTap?.invoke()
+                                }
+                            )
                         }
                         .testTag("inline_video_play_button"),
                     contentAlignment = Alignment.Center

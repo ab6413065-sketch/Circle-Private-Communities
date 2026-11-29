@@ -6,6 +6,7 @@ import android.widget.VideoView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -59,6 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -73,6 +76,7 @@ import com.example.data.model.UiState
 import com.example.data.model.toUnified
 import com.example.ui.components.CircleEmptyState
 import com.example.ui.components.CircleMediaImage
+import com.example.ui.components.DoubleTapHeartOverlay
 import com.example.ui.components.ReportContentDialog
 import com.example.ui.components.UnifiedCommentsBottomSheet
 import com.example.ui.components.UserAvatar
@@ -243,6 +247,7 @@ fun VideoFeedScreen(
 
             val context = LocalContext.current
             var isPaused by remember(video.id) { mutableStateOf(false) }
+            var heartBurstTrigger by remember(video.id) { mutableIntStateOf(0) }
             var validatedUri by remember(video.id, video.videoUrl) { mutableStateOf<Uri?>(null) }
             var isBuffering by remember(video.id) { mutableStateOf(!video.videoUrl.isNullOrBlank()) }
             var streamFailed by remember(video.id) { mutableStateOf(false) }
@@ -287,17 +292,25 @@ fun VideoFeedScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clickable {
-                        val vv = videoViewRef
-                        if (vv != null && !streamFailed) {
-                            if (isPaused) {
-                                runCatching { vv.start() }
-                                isPaused = false
-                            } else {
-                                runCatching { vv.pause() }
-                                isPaused = true
+                    .pointerInput(video.id, streamFailed) {
+                        detectTapGestures(
+                            onTap = {
+                                val vv = videoViewRef
+                                if (vv != null && !streamFailed) {
+                                    if (isPaused) {
+                                        runCatching { vv.start() }
+                                        isPaused = false
+                                    } else {
+                                        runCatching { vv.pause() }
+                                        isPaused = true
+                                    }
+                                }
+                            },
+                            onDoubleTap = {
+                                heartBurstTrigger++
+                                viewModel.likeSocialPostIfNeeded(video)
                             }
-                        }
+                        )
                     }
             ) {
                 // Background Video or HD Thumbnail
@@ -381,6 +394,12 @@ fun VideoFeedScreen(
                         Icon(Icons.Default.PlayArrow, contentDescription = "Resume", tint = Color.White, modifier = Modifier.size(38.dp))
                     }
                 }
+
+                DoubleTapHeartOverlay(
+                    burstTrigger = heartBurstTrigger,
+                    modifier = Modifier.fillMaxSize(),
+                    heartSize = 112.dp
+                )
 
                 // Right-Side Vertical Glass Action Rail
                 Column(

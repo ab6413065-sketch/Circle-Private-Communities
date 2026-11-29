@@ -8,12 +8,16 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
+import com.example.core.AppUpdateDownloadState
+import com.example.core.AppUpdateInfo
 import com.example.core.AppUpdateManager
 import com.example.core.AppUpdateState
 import com.example.core.CircleNotificationManager
 import com.example.core.CloudStorageUploader
 import com.example.core.MediaUtils
+import com.example.data.model.AdminAccessLevel
 import com.example.data.model.AiAspectRatio
+import com.example.data.model.AiChatMessage
 import com.example.data.model.AiImageModel
 import com.example.data.model.AiImageSize
 import com.example.data.model.AppSettings
@@ -47,11 +51,14 @@ import com.example.data.model.UserProfile
 import com.example.data.model.UserStoryGroup
 import com.example.data.model.isActiveAt
 import com.example.data.model.toUnified
+import com.example.data.repository.AiAssistantRepository
 import com.example.data.repository.AiImageRepository
 import com.example.data.repository.CommunityRepository
 import com.example.data.repository.SocialGraphAndFeedRepository
 import com.example.data.repository.SuperAdminRepository
 import com.example.data.repository.UserAndSocialRepository
+import java.io.File
+import java.util.UUID
 import com.google.firebase.FirebaseApp
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -93,14 +100,22 @@ class CircleViewModel(
     private val communityRepo: CommunityRepository,
     private val socialRepo: SocialGraphAndFeedRepository,
     private val superAdminRepo: SuperAdminRepository,
-    private val aiImageRepo: AiImageRepository
+    private val aiImageRepo: AiImageRepository,
+    private val aiAssistantRepo: AiAssistantRepository = AiAssistantRepository()
 ) : ViewModel() {
 
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
+    private val _adminAccessLevel = MutableStateFlow<AdminAccessLevel>(AdminAccessLevel.None)
+    val adminAccessLevel: StateFlow<AdminAccessLevel> = _adminAccessLevel.asStateFlow()
+
     private val _isSuperAdmin = MutableStateFlow(false)
     val isSuperAdmin: StateFlow<Boolean> = _isSuperAdmin.asStateFlow()
+
+    val isOwnerSuperAdmin: StateFlow<Boolean> = _adminAccessLevel
+        .map { it is AdminAccessLevel.OwnerSuperAdmin }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), false)
 
     private val _locallyViewedStoryIds = MutableStateFlow<Set<String>>(emptySet())
 
@@ -141,6 +156,22 @@ class CircleViewModel(
 
     private val _updatePromptDismissed = MutableStateFlow(false)
     val updatePromptDismissed: StateFlow<Boolean> = _updatePromptDismissed.asStateFlow()
+
+    private val _updateDownloadState = MutableStateFlow<AppUpdateDownloadState>(AppUpdateDownloadState.Idle)
+    val updateDownloadState: StateFlow<AppUpdateDownloadState> = _updateDownloadState.asStateFlow()
+
+    private var updateDownloadJob: Job? = null
+
+    private val _aiChatMessages = MutableStateFlow<List<AiChatMessage>>(emptyList())
+    val aiChatMessages: StateFlow<List<AiChatMessage>> = _aiChatMessages.asStateFlow()
+
+    private val _aiChatLoading = MutableStateFlow(false)
+    val aiChatLoading: StateFlow<Boolean> = _aiChatLoading.asStateFlow()
+
+    private val _aiChatError = MutableStateFlow<String?>(null)
+    val aiChatError: StateFlow<String?> = _aiChatError.asStateFlow()
+
+    private var aiChatJob: Job? = null
 
     // Strict Privacy-First Friend Search (ZERO initial suggestions when blank)
     private val _friendSearchQuery = MutableStateFlow("")
@@ -497,7 +528,9 @@ class CircleViewModel(
             userRepo.ensureUserProfile().onFailure { err ->
                 showMessage(err.localizedMessage ?: "Failed to initialize user profile.")
             }
-            _isSuperAdmin.value = superAdminRepo.verifyServerSuperAdmin()
+            val level = superAdminRepo.resolveAdminAccessLevel()
+            _adminAccessLevel.value = level
+            _isSuperAdmin.value = level !is AdminAccessLevel.None
         }
     }
 
@@ -537,6 +570,92 @@ class CircleViewModel(
         val current = _appUpdateState.value as? AppUpdateState.UpdateAvailable
         if (current?.info?.isMandatory == true) return
         _updatePromptDismissed.value = true
+    }
+
+    fun resetUpdateDownloadState() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        _updateDownloadState.value = AppUpdateDownloadState.Idle
+    }
+
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        _updateDownloadState.value = AppUpdateDownloadState.Idle
+    }
+
+    fun startInAppApkUpdate(context: Context, info: AppUpdateInfo) {
+        val appContext = context.applicationContext
+        if (!info.hasValidDownloadUrl) {
+            showMessage("No valid HTTPS update link is configured for this release yet.")
+            return
+        }
+        // If it's a web release page (e.g., GitHub releases page), open it cleanly in the browser.
+        if (!info.isDirectApkLink) {
+            AppUpdateManager.openUpdateLink(context, info.downloadUrl)
+                .onFailure { err -> showMessage(err.message ?: "Unable to open update link.") }
+            return
+        }
+        if (_updateDownloadState.value is AppUpdateDownloadState.Downloading) return
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            _updateDownloadState.value = AppUpdateDownloadState.Downloading(0f, 0L, -1L)
+            AppUpdateManager.downloadApkUpdate(
+                context = appContext,
+                url = info.downloadUrl,
+                versionCode = info.latestVersionCode,
+                onProgress = { progress, downloaded, total ->
+                    _updateDownloadState.value = AppUpdateDownloadState.Downloading(
+                        progress = progress,
+                        downloadedBytes = downloaded,
+                        totalBytes = total
+                    )
+                }
+            ).onSuccess { apkFile ->
+                if (AppUpdateManager.canInstallPackages(appContext)) {
+                    _updateDownloadState.value = AppUpdateDownloadState.ReadyToInstall(apkFile.absolutePath)
+                    AppUpdateManager.launchApkInstaller(context, apkFile)
+                        .onFailure { err ->
+                            _updateDownloadState.value = AppUpdateDownloadState.Error(
+                                err.message ?: "Unable to open Android installer."
+                            )
+                        }
+                } else {
+                    _updateDownloadState.value = AppUpdateDownloadState.NeedsInstallPermission(apkFile.absolutePath)
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _updateDownloadState.value = AppUpdateDownloadState.Error(
+                    err.message ?: "Update download failed. Try again or open in browser."
+                )
+            }
+        }
+    }
+
+    fun installDownloadedUpdate(context: Context) {
+        val apkPath = when (val st = _updateDownloadState.value) {
+            is AppUpdateDownloadState.ReadyToInstall -> st.apkFilePath
+            is AppUpdateDownloadState.NeedsInstallPermission -> st.apkFilePath
+            else -> return
+        }
+        if (!AppUpdateManager.canInstallPackages(context)) {
+            AppUpdateManager.openUnknownSourcesSettings(context)
+                .onSuccess {
+                    showMessage("Enable \"Allow from this source\" for Circle, then return and tap Install Update.")
+                }
+                .onFailure {
+                    showMessage("Open Settings to allow Circle to install app updates.")
+                }
+            return
+        }
+        val apkFile = File(apkPath)
+        _updateDownloadState.value = AppUpdateDownloadState.ReadyToInstall(apkPath)
+        AppUpdateManager.launchApkInstaller(context, apkFile)
+            .onFailure { err ->
+                _updateDownloadState.value = AppUpdateDownloadState.Error(
+                    err.message ?: "Could not launch installer."
+                )
+            }
     }
 
     fun syncPushNotifications(context: Context) {
@@ -737,18 +856,49 @@ class CircleViewModel(
             socialRepo.toggleSocialPostLike(post)
                 .onSuccess {
                     if (!wasLiked && post.authorId != currentUserId) {
-                        val me = currentProfileOrFallback().displayName
+                        val me = currentProfileOrFallback()
                         userRepo.sendNotification(
                             recipientId = post.authorId,
-                            senderName = me,
+                            senderName = me.displayName,
+                            senderUsername = me.username,
+                            senderAvatarData = me.avatarData,
                             type = "LIKE",
-                            title = "$me liked your post",
-                            body = post.caption.take(120).ifBlank { "Liked your ${post.postType.lowercase()}" },
-                            targetId = post.id
+                            title = "${me.displayName} liked your post",
+                            body = post.caption.take(120).ifBlank { "Liked your ${post.postType.lowercase().replace("_", " ")}" },
+                            targetId = post.id,
+                            dedupeKey = "like_social_${post.id}_$currentUserId"
                         )
                     }
                 }
                 .onFailure { showMessage(it.localizedMessage ?: "Could not update like.") }
+        }
+    }
+
+    /**
+     * Instagram-style double-tap-to-like: idempotently likes the post/video without
+     * ever unliking or creating duplicate likes/notifications.
+     */
+    fun likeSocialPostIfNeeded(post: SocialPost) {
+        if (post.likedByUids.contains(currentUserId)) return
+        viewModelScope.launch {
+            socialRepo.ensureSocialPostLiked(post)
+                .onSuccess { newlyLiked ->
+                    if (newlyLiked && post.authorId != currentUserId) {
+                        val me = currentProfileOrFallback()
+                        userRepo.sendNotification(
+                            recipientId = post.authorId,
+                            senderName = me.displayName,
+                            senderUsername = me.username,
+                            senderAvatarData = me.avatarData,
+                            type = "LIKE",
+                            title = "${me.displayName} liked your ${if (post.postType.contains("VIDEO")) "video" else "post"}",
+                            body = post.caption.take(120).ifBlank { "Double-tapped your ${post.postType.lowercase().replace("_", " ")}" },
+                            targetId = post.id,
+                            dedupeKey = "like_social_${post.id}_$currentUserId"
+                        )
+                    }
+                }
+                .onFailure { showMessage(it.localizedMessage ?: "Could not like post.") }
         }
     }
 
@@ -785,10 +935,10 @@ class CircleViewModel(
 
     fun addSocialComment(post: SocialPost, text: String, replyTo: PostComment? = null) {
         viewModelScope.launch {
-            val me = currentProfileOrFallback().displayName
+            val me = currentProfileOrFallback()
             socialRepo.addSocialPostComment(
                 postId = post.id,
-                authorName = me,
+                authorName = me.displayName,
                 text = text,
                 replyToCommentId = replyTo?.id,
                 replyToAuthorName = replyTo?.authorName
@@ -796,9 +946,23 @@ class CircleViewModel(
                 if (post.authorId != currentUserId) {
                     userRepo.sendNotification(
                         recipientId = post.authorId,
-                        senderName = me,
-                        type = "COMMENT",
-                        title = "$me commented on your post",
+                        senderName = me.displayName,
+                        senderUsername = me.username,
+                        senderAvatarData = me.avatarData,
+                        type = if (replyTo != null) "REPLY" else "COMMENT",
+                        title = "${me.displayName} commented on your post",
+                        body = text.take(140),
+                        targetId = post.id
+                    )
+                }
+                if (replyTo != null && replyTo.authorId != currentUserId && replyTo.authorId != post.authorId) {
+                    userRepo.sendNotification(
+                        recipientId = replyTo.authorId,
+                        senderName = me.displayName,
+                        senderUsername = me.username,
+                        senderAvatarData = me.avatarData,
+                        type = "REPLY",
+                        title = "${me.displayName} replied to your comment",
                         body = text.take(140),
                         targetId = post.id
                     )
@@ -857,7 +1021,23 @@ class CircleViewModel(
     fun reactToStory(story: StoryItem, emoji: String) {
         viewModelScope.launch {
             socialRepo.reactToStory(story, emoji)
-                .onSuccess { showMessage("Reacted $emoji") }
+                .onSuccess {
+                    if (story.authorId != currentUserId) {
+                        val me = currentProfileOrFallback()
+                        userRepo.sendNotification(
+                            recipientId = story.authorId,
+                            senderName = me.displayName,
+                            senderUsername = me.username,
+                            senderAvatarData = me.avatarData,
+                            type = "STORY_REACTION",
+                            title = "${me.displayName} reacted $emoji to your story",
+                            body = story.caption.take(100).ifBlank { "Reacted $emoji to your 24h story" },
+                            targetId = story.id,
+                            dedupeKey = "story_react_${story.id}_$currentUserId"
+                        )
+                    }
+                    showMessage("Reacted $emoji")
+                }
         }
     }
 
@@ -876,10 +1056,13 @@ class CircleViewModel(
                     userRepo.sendNotification(
                         recipientId = target.userId,
                         senderName = me.displayName,
+                        senderUsername = me.username,
+                        senderAvatarData = me.avatarData,
                         type = "FRIEND_REQUEST",
                         title = "New Friend Request",
                         body = "${me.displayName} (@${me.username}) wants to be your friend.",
-                        targetId = currentUserId
+                        targetId = currentUserId,
+                        dedupeKey = "friend_req_$currentUserId"
                     )
                     showMessage("Friend request sent to ${target.displayName}.")
                 }
@@ -895,10 +1078,13 @@ class CircleViewModel(
                     userRepo.sendNotification(
                         recipientId = request.fromUid,
                         senderName = me.displayName,
+                        senderUsername = me.username,
+                        senderAvatarData = me.avatarData,
                         type = "FRIEND_ACCEPTED",
                         title = "Friend Request Accepted",
                         body = "You and ${me.displayName} are now friends on CIRCLE!",
-                        targetId = currentUserId
+                        targetId = currentUserId,
+                        dedupeKey = "friend_acc_$currentUserId"
                     )
                     showMessage("You are now friends with ${request.fromName}!")
                 }
@@ -936,10 +1122,13 @@ class CircleViewModel(
                     userRepo.sendNotification(
                         recipientId = target.userId,
                         senderName = me.displayName,
+                        senderUsername = me.username,
+                        senderAvatarData = me.avatarData,
                         type = "FOLLOW",
                         title = "New Follower",
                         body = "${me.displayName} started following you.",
-                        targetId = currentUserId
+                        targetId = currentUserId,
+                        dedupeKey = "follow_$currentUserId"
                     )
                     showMessage("Following ${target.displayName}.")
                 }
@@ -1340,19 +1529,49 @@ class CircleViewModel(
             communityRepo.togglePostLike(post)
                 .onSuccess {
                     if (!wasLiked && post.authorId != currentUserId) {
-                        val me = currentProfileOrFallback().displayName
+                        val me = currentProfileOrFallback()
                         userRepo.sendNotification(
                             recipientId = post.authorId,
-                            senderName = me,
+                            senderName = me.displayName,
+                            senderUsername = me.username,
+                            senderAvatarData = me.avatarData,
                             type = "LIKE",
-                            title = "$me liked your post",
+                            title = "${me.displayName} liked your post",
                             body = post.caption.take(120).ifBlank { "Liked your media in ${post.communityName}" },
-                            targetId = post.id
+                            targetId = post.id,
+                            secondaryTargetId = post.communityId,
+                            dedupeKey = "like_comm_${post.id}_$currentUserId"
                         )
                     }
                     refreshHomeFeed()
                 }
                 .onFailure { showMessage(it.localizedMessage ?: "Could not update like.") }
+        }
+    }
+
+    fun likeCommunityPostIfNeeded(post: CommunityPost) {
+        if (post.likedByUids.contains(currentUserId)) return
+        viewModelScope.launch {
+            communityRepo.ensurePostLiked(post)
+                .onSuccess { newlyLiked ->
+                    if (newlyLiked && post.authorId != currentUserId) {
+                        val me = currentProfileOrFallback()
+                        userRepo.sendNotification(
+                            recipientId = post.authorId,
+                            senderName = me.displayName,
+                            senderUsername = me.username,
+                            senderAvatarData = me.avatarData,
+                            type = "LIKE",
+                            title = "${me.displayName} liked your post",
+                            body = post.caption.take(120).ifBlank { "Double-tapped your post in ${post.communityName}" },
+                            targetId = post.id,
+                            secondaryTargetId = post.communityId,
+                            dedupeKey = "like_comm_${post.id}_$currentUserId"
+                        )
+                    }
+                    if (newlyLiked) refreshHomeFeed()
+                }
+                .onFailure { showMessage(it.localizedMessage ?: "Could not like post.") }
         }
     }
 
@@ -1388,11 +1607,11 @@ class CircleViewModel(
 
     fun addComment(communityId: String, post: CommunityPost, text: String, replyTo: PostComment? = null) {
         viewModelScope.launch {
-            val me = currentProfileOrFallback().displayName
+            val me = currentProfileOrFallback()
             communityRepo.addComment(
                 communityId = communityId,
                 postId = post.id,
-                authorName = me,
+                authorName = me.displayName,
                 text = text,
                 replyToCommentId = replyTo?.id,
                 replyToAuthorName = replyTo?.authorName
@@ -1400,11 +1619,27 @@ class CircleViewModel(
                 if (post.authorId != currentUserId) {
                     userRepo.sendNotification(
                         recipientId = post.authorId,
-                        senderName = me,
-                        type = "COMMENT",
-                        title = "$me commented on your post",
+                        senderName = me.displayName,
+                        senderUsername = me.username,
+                        senderAvatarData = me.avatarData,
+                        type = if (replyTo != null) "REPLY" else "COMMENT",
+                        title = "${me.displayName} commented on your post",
                         body = text.take(140),
-                        targetId = post.id
+                        targetId = post.id,
+                        secondaryTargetId = communityId
+                    )
+                }
+                if (replyTo != null && replyTo.authorId != currentUserId && replyTo.authorId != post.authorId) {
+                    userRepo.sendNotification(
+                        recipientId = replyTo.authorId,
+                        senderName = me.displayName,
+                        senderUsername = me.username,
+                        senderAvatarData = me.avatarData,
+                        type = "REPLY",
+                        title = "${me.displayName} replied to your comment",
+                        body = text.take(140),
+                        targetId = post.id,
+                        secondaryTargetId = communityId
                     )
                 }
             }.onFailure { showMessage(it.localizedMessage ?: "Could not add comment.") }
@@ -1678,6 +1913,64 @@ class CircleViewModel(
     }
 
     // -------------------------------------------------------------------------
+    // CIRCLE AI ASSISTANT (REAL STREAMING FIREBASE AI LOGIC)
+    // -------------------------------------------------------------------------
+
+    fun clearAiAssistantError() { _aiChatError.value = null }
+
+    fun clearAiAssistantChat() {
+        aiChatJob?.cancel()
+        aiChatJob = null
+        _aiChatLoading.value = false
+        _aiChatError.value = null
+        _aiChatMessages.value = emptyList()
+    }
+
+    fun sendAiAssistantPrompt(prompt: String) {
+        val clean = prompt.trim()
+        if (clean.isBlank() || _aiChatLoading.value) return
+        val priorHistory = _aiChatMessages.value
+        val userMsg = AiChatMessage(
+            id = "u_${UUID.randomUUID()}",
+            isUser = true,
+            text = clean
+        )
+        val assistantMsgId = "a_${UUID.randomUUID()}"
+        val assistantPlaceholder = AiChatMessage(
+            id = assistantMsgId,
+            isUser = false,
+            text = "",
+            isStreaming = true
+        )
+        _aiChatError.value = null
+        _aiChatLoading.value = true
+        _aiChatMessages.value = priorHistory + userMsg + assistantPlaceholder
+
+        aiChatJob?.cancel()
+        aiChatJob = viewModelScope.launch {
+            try {
+                aiAssistantRepo.streamReply(priorHistory, clean).collect { accumulated ->
+                    _aiChatMessages.value = _aiChatMessages.value.map { msg ->
+                        if (msg.id == assistantMsgId) msg.copy(text = accumulated, isStreaming = true)
+                        else msg
+                    }
+                }
+                _aiChatMessages.value = _aiChatMessages.value.map { msg ->
+                    if (msg.id == assistantMsgId) msg.copy(isStreaming = false) else msg
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "AI Assistant streaming error", e)
+                _aiChatMessages.value = _aiChatMessages.value.filterNot { it.id == assistantMsgId && it.text.isBlank() }
+                _aiChatError.value = e.localizedMessage ?: "CIRCLE AI Assistant request failed."
+            } finally {
+                _aiChatLoading.value = false
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // AI ART STUDIO (FIREBASE AI LOGIC)
     // -------------------------------------------------------------------------
 
@@ -1808,7 +2101,8 @@ class CircleViewModel(
                     communityRepo = CommunityRepository(db),
                     socialRepo = SocialGraphAndFeedRepository(db),
                     superAdminRepo = SuperAdminRepository(db),
-                    aiImageRepo = AiImageRepository()
+                    aiImageRepo = AiImageRepository(),
+                    aiAssistantRepo = AiAssistantRepository()
                 )
             }
         }

@@ -749,23 +749,36 @@ class UserAndSocialRepository(private val db: FirebaseFirestore) {
         type: String,
         title: String,
         body: String,
-        targetId: String? = null
+        targetId: String? = null,
+        senderUsername: String = "",
+        senderAvatarData: String? = null,
+        secondaryTargetId: String? = null,
+        dedupeKey: String? = null
     ) {
         val uid = Firebase.auth.currentUser?.uid ?: return
+        if (recipientId.isBlank() || recipientId == uid) return
+        val payload = hashMapOf(
+            "recipientId" to recipientId,
+            "senderId" to uid,
+            "senderName" to senderName.take(80),
+            "senderUsername" to senderUsername.take(40),
+            "senderAvatarData" to senderAvatarData,
+            "type" to type,
+            "title" to title.take(120),
+            "body" to body.take(300),
+            "targetId" to targetId,
+            "secondaryTargetId" to secondaryTargetId,
+            "read" to false,
+            "createdAt" to FieldValue.serverTimestamp()
+        )
         runCatching {
-            db.collection("users").document(recipientId).collection("notifications").add(
-                hashMapOf(
-                    "recipientId" to recipientId,
-                    "senderId" to uid,
-                    "senderName" to senderName,
-                    "type" to type,
-                    "title" to title,
-                    "body" to body,
-                    "targetId" to targetId,
-                    "read" to false,
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val col = db.collection("users").document(recipientId).collection("notifications")
+            val safeKey = dedupeKey?.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")?.take(100)
+            if (!safeKey.isNullOrBlank()) {
+                col.document(safeKey).set(payload).await()
+            } else {
+                col.add(payload).await()
+            }
         }
     }
 

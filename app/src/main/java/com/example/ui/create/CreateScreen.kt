@@ -4,10 +4,12 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -143,8 +145,13 @@ fun CreateScreen(
     val selectedAiModel by viewModel.selectedAiModel.collectAsStateWithLifecycle()
     val selectedAiSize by viewModel.selectedAiSize.collectAsStateWithLifecycle()
     val selectedAiAspectRatio by viewModel.selectedAiAspectRatio.collectAsStateWithLifecycle()
+    val aiChatMessages by viewModel.aiChatMessages.collectAsStateWithLifecycle()
+    val aiChatLoading by viewModel.aiChatLoading.collectAsStateWithLifecycle()
+    val aiChatError by viewModel.aiChatError.collectAsStateWithLifecycle()
 
     var mode by remember(initialMode) { mutableIntStateOf(initialMode) }
+    var aiStudioSubTab by remember { mutableIntStateOf(0) } // 0 = AI Assistant, 1 = AI Art Studio
+    var aiChatInput by remember { mutableStateOf("") }
     var showDraftsDialog by remember { mutableStateOf(false) }
 
     // Unified Audience / Destination: Social Feed (PUBLIC / FRIENDS / PRIVATE) OR Specific Community
@@ -1110,8 +1117,194 @@ fun CreateScreen(
                     }
                 }
 
-                // 3: AI ART STUDIO
+                // 3: CIRCLE AI STUDIO (AI Assistant + AI Art Studio)
                 3 -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = aiStudioSubTab == 0,
+                            onClick = { aiStudioSubTab = 0 },
+                            leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("AI Assistant") },
+                            modifier = Modifier.weight(1f).testTag("ai_subtab_assistant")
+                        )
+                        FilterChip(
+                            selected = aiStudioSubTab == 1,
+                            onClick = { aiStudioSubTab = 1 },
+                            leadingIcon = { Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("AI Art Studio") },
+                            modifier = Modifier.weight(1f).testTag("ai_subtab_art")
+                        )
+                    }
+
+                    if (aiStudioSubTab == 0) {
+                        GlassCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                                        Spacer(Modifier.width(8.dp))
+                                        Column {
+                                            Text("CIRCLE AI Assistant", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                            Text(
+                                                "Captions, bios, post ideas, community prompts & Q&A.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    if (aiChatMessages.isNotEmpty()) {
+                                        TextButton(
+                                            onClick = { viewModel.clearAiAssistantChat() },
+                                            modifier = Modifier.testTag("ai_assistant_clear")
+                                        ) {
+                                            Text("Clear")
+                                        }
+                                    }
+                                }
+
+                                if (aiChatMessages.isEmpty()) {
+                                    Text("Quick Starters", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                                    val starters = listOf(
+                                        "Write 3 engaging captions for a sunset photo with friends",
+                                        "Suggest 5 fun poll ideas for a tech & creators community",
+                                        "Help me write a clean, memorable bio for my CIRCLE profile",
+                                        "Brainstorm 3 short video ideas I can film in 30 seconds"
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        starters.forEachIndexed { idx, promptText ->
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                                modifier = Modifier
+                                                    .clickable(enabled = !aiChatLoading) {
+                                                        viewModel.sendAiAssistantPrompt(promptText)
+                                                    }
+                                                    .testTag("ai_starter_$idx")
+                                            ) {
+                                                Text(
+                                                    text = promptText,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        aiChatMessages.forEach { msg ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = if (msg.isUser) Arrangement.End else Arrangement.Start
+                                            ) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(16.dp),
+                                                    color = if (msg.isUser) MaterialTheme.colorScheme.primary
+                                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f),
+                                                    border = if (msg.isUser) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                                    modifier = Modifier.fillMaxWidth(0.92f)
+                                                ) {
+                                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        Text(
+                                                            text = if (msg.isUser) "You" else "CIRCLE AI",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = if (msg.isUser) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
+                                                            else MaterialTheme.colorScheme.secondary
+                                                        )
+                                                        Text(
+                                                            text = if (msg.text.isBlank() && msg.isStreaming) "Thinking..." else msg.text,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            color = if (msg.isUser) MaterialTheme.colorScheme.onPrimary
+                                                            else MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                        if (!msg.isUser && !msg.isStreaming && msg.text.isNotBlank()) {
+                                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                                TextButton(
+                                                                    onClick = {
+                                                                        clipboard.setText(AnnotatedString(msg.text))
+                                                                        viewModel.showMessage("AI response copied!")
+                                                                    }
+                                                                ) {
+                                                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                                    Spacer(Modifier.width(4.dp))
+                                                                    Text("Copy", style = MaterialTheme.typography.labelSmall)
+                                                                }
+                                                                TextButton(
+                                                                    onClick = {
+                                                                        postCaption = msg.text.take(2500)
+                                                                        mode = 0
+                                                                        viewModel.showMessage("Copied into Post composer!")
+                                                                    }
+                                                                ) {
+                                                                    Icon(Icons.Default.PostAdd, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                                    Spacer(Modifier.width(4.dp))
+                                                                    Text("Use in Post", style = MaterialTheme.typography.labelSmall)
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (!aiChatError.isNullOrBlank()) {
+                                    CircleErrorCard(
+                                        message = aiChatError!!,
+                                        onRetry = {
+                                            viewModel.clearAiAssistantError()
+                                            val lastUser = aiChatMessages.lastOrNull { it.isUser }?.text
+                                            if (!lastUser.isNullOrBlank()) viewModel.sendAiAssistantPrompt(lastUser)
+                                        }
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = aiChatInput,
+                                        onValueChange = { aiChatInput = it.take(1200) },
+                                        placeholder = { Text("Ask CIRCLE AI anything...") },
+                                        maxLines = 4,
+                                        enabled = !aiChatLoading,
+                                        modifier = Modifier.weight(1f).testTag("ai_assistant_input")
+                                    )
+                                    Button(
+                                        onClick = {
+                                            val q = aiChatInput.trim()
+                                            if (q.isNotBlank()) {
+                                                aiChatInput = ""
+                                                viewModel.sendAiAssistantPrompt(q)
+                                            }
+                                        },
+                                        enabled = aiChatInput.isNotBlank() && !aiChatLoading,
+                                        modifier = Modifier.height(52.dp).testTag("ai_assistant_send_button")
+                                    ) {
+                                        if (aiChatLoading) {
+                                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                                        } else {
+                                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send to AI")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
                     GlassCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1266,6 +1459,7 @@ fun CreateScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
 
