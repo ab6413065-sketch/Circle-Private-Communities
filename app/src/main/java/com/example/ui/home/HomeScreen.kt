@@ -81,6 +81,7 @@ import com.example.data.model.PublicProfile
 import com.example.data.model.StoryItem
 import com.example.data.model.UiState
 import com.example.data.model.UnifiedFeedItem
+import com.example.ui.components.ActiveUploadsBanner
 import com.example.ui.components.CircleEmptyState
 import com.example.ui.components.CircleInlineVideoPlayer
 import com.example.ui.components.CircleLogoMark
@@ -122,6 +123,8 @@ fun HomeScreen(
     val followingState by viewModel.followingState.collectAsStateWithLifecycle()
     val privateChatsState by viewModel.privateChatsState.collectAsStateWithLifecycle()
     val unreadNotifCount by viewModel.unreadNotificationsCount.collectAsStateWithLifecycle()
+    val pendingStoryDeepLink by viewModel.pendingDeepLinkStoryAuthorId.collectAsStateWithLifecycle()
+    val pendingPostDeepLink by viewModel.pendingDeepLinkPostId.collectAsStateWithLifecycle()
 
     val myProfile = (userProfileState as? UiState.Success)?.data
     val myStoryGroup = storyGroupsByAuthor[viewModel.currentUserId]
@@ -139,19 +142,58 @@ fun HomeScreen(
     val privateChats = (privateChatsState as? UiState.Success)?.data ?: emptyList()
 
     var selectedFilter by remember { mutableIntStateOf(0) } // 0 = For You, 1 = Friends, 2 = Communities
+    var activeHashtagFilter by remember { mutableStateOf<String?>(null) }
     var showNotificationsSheet by remember { mutableStateOf(false) }
     var showSearchSheet by remember { mutableStateOf(false) }
     var activeCommentItem by remember { mutableStateOf<UnifiedFeedItem?>(null) }
     var viewingStoryAuthorId by remember { mutableStateOf<String?>(null) }
 
-    val filteredFeed = remember(unifiedFeed, selectedFilter, friendUidSet, followingUidSet, viewModel.currentUserId) {
-        when (selectedFilter) {
+    LaunchedEffect(pendingStoryDeepLink, storyGroupsByAuthor) {
+        val targetAuthor = pendingStoryDeepLink
+        if (!targetAuthor.isNullOrBlank() && storyGroupsByAuthor.containsKey(targetAuthor)) {
+            viewingStoryAuthorId = targetAuthor
+            viewModel.setDeepLinkStoryAuthor(null)
+        }
+    }
+
+    LaunchedEffect(pendingPostDeepLink, unifiedFeed) {
+        val targetPostId = pendingPostDeepLink
+        if (!targetPostId.isNullOrBlank() && unifiedFeed.isNotEmpty()) {
+            val matched = unifiedFeed.firstOrNull {
+                it.id == targetPostId || it.socialPost?.id == targetPostId || it.communityPost?.id == targetPostId
+            }
+            if (matched != null) {
+                activeCommentItem = matched
+                if (matched.socialPost != null) viewModel.openSocialComments(matched.socialPost.id)
+                else if (matched.communityPost != null) viewModel.openComments(matched.communityPost.communityId, matched.communityPost.id)
+                viewModel.setDeepLinkPostId(null)
+            }
+        }
+    }
+
+    val trendingTags = remember(unifiedFeed) {
+        unifiedFeed.flatMap { it.tags }
+            .map { it.trim().removePrefix("#").lowercase() }
+            .filter { it.isNotBlank() }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .take(8)
+            .map { it.key }
+    }
+
+    val filteredFeed = remember(unifiedFeed, selectedFilter, activeHashtagFilter, friendUidSet, followingUidSet, viewModel.currentUserId) {
+        val base = when (selectedFilter) {
             1 -> unifiedFeed.filter {
                 it.source == "SOCIAL" && (it.authorId == viewModel.currentUserId || friendUidSet.contains(it.authorId) || followingUidSet.contains(it.authorId))
             }
             2 -> unifiedFeed.filter { it.source == "COMMUNITY" }
             else -> unifiedFeed
         }
+        val tagFilter = activeHashtagFilter?.lowercase()
+        if (tagFilter.isNullOrBlank()) base
+        else base.filter { item -> item.tags.any { it.equals(tagFilter, ignoreCase = true) } }
     }
 
     val activeViewingGroup = viewingStoryAuthorId?.let { storyGroupsByAuthor[it] }
@@ -167,6 +209,7 @@ fun HomeScreen(
                     viewModel.openPrivateChatWith(story.authorId, story.authorName) { chatId -> onOpenPrivateChat(chatId) }
                 }
             },
+            onReplyInline = { story, text -> viewModel.replyToStoryInline(story, text) },
             onDelete = { story -> viewModel.deleteStory(story.id) },
             onAddStory = { onNavigateToCreate(5) },
             onDismiss = { viewingStoryAuthorId = null }
@@ -265,7 +308,7 @@ fun HomeScreen(
                             val (typeIcon, typeTint) = when (notif.type.uppercase()) {
                                 "LIKE" -> Icons.Default.Favorite to CrimsonError
                                 "COMMENT", "REPLY" -> Icons.Default.ChatBubble to MaterialTheme.colorScheme.primary
-                                "FRIEND_REQUEST", "FRIEND_ACCEPTED", "FOLLOW" -> Icons.Default.PersonAdd to RoyalEmeraldBright
+                                "FRIEND_REQUEST", "FRIEND_ACCEPTED", "FOLLOW", "FOLLOW_REQUEST", "FOLLOW_ACCEPTED" -> Icons.Default.PersonAdd to RoyalEmeraldBright
                                 "STORY_REACTION", "STORY_REPLY" -> Icons.Default.AutoAwesome to ChampagneGoldBright
                                 "MESSAGE" -> Icons.Default.ChatBubble to MaterialTheme.colorScheme.secondary
                                 "COMMUNITY_MESSAGE", "INVITE" -> Icons.Default.Groups to MaterialTheme.colorScheme.primary
@@ -295,15 +338,28 @@ fun HomeScreen(
                                                 if (!commId.isNullOrBlank()) onOpenCommunity(commId)
                                                 else onNavigateToMessenger()
                                             }
-                                            "FRIEND_REQUEST", "FRIEND_ACCEPTED", "FOLLOW" -> onNavigateToProfile()
-                                            "STORY_REACTION", "STORY_REPLY" -> {
-                                                if (storyGroupsByAuthor.containsKey(viewModel.currentUserId)) {
+                                            "FRIEND_REQUEST", "FRIEND_ACCEPTED", "FOLLOW", "FOLLOW_REQUEST", "FOLLOW_ACCEPTED" -> onNavigateToProfile()
+                                            "STORY_REPLY" -> {
+                                                if (!notif.targetId.isNullOrBlank() && notif.targetId.contains("_")) {
+                                                    onOpenPrivateChat(notif.targetId)
+                                                } else if (storyGroupsByAuthor.containsKey(viewModel.currentUserId)) {
                                                     viewingStoryAuthorId = viewModel.currentUserId
+                                                } else {
+                                                    onNavigateToMessenger()
+                                                }
+                                            }
+                                            "STORY_REACTION" -> {
+                                                val authorTarget = notif.secondaryTargetId?.takeIf { storyGroupsByAuthor.containsKey(it) }
+                                                    ?: viewModel.currentUserId.takeIf { storyGroupsByAuthor.containsKey(it) }
+                                                if (authorTarget != null) {
+                                                    viewingStoryAuthorId = authorTarget
                                                 }
                                             }
                                             "COMMENT", "REPLY", "LIKE" -> {
                                                 if (!notif.secondaryTargetId.isNullOrBlank()) {
                                                     onOpenCommunity(notif.secondaryTargetId)
+                                                } else if (!notif.targetId.isNullOrBlank()) {
+                                                    viewModel.setDeepLinkPostId(notif.targetId)
                                                 }
                                             }
                                         }
@@ -567,7 +623,7 @@ fun HomeScreen(
                                                             size = 44.dp,
                                                             hasActiveStory = personStory != null && personStory.stories.isNotEmpty(),
                                                             hasUnseenStory = personStory?.hasUnseen == true,
-                                                            online = person.online,
+                                                            online = person.isEffectivelyOnline(),
                                                             profileFrame = person.profileFrame,
                                                             onClick = if (personStory != null && personStory.stories.isNotEmpty()) {
                                                                 {
@@ -579,7 +635,14 @@ fun HomeScreen(
                                                         Spacer(Modifier.width(10.dp))
                                                         Column(modifier = Modifier.weight(1f)) {
                                                             Text(person.displayName, style = MaterialTheme.typography.titleSmall)
-                                                            Text("@${person.username}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                            val presence = person.presenceSubtitle()
+                                                            Text(
+                                                                if (presence.isNotBlank()) "@${person.username} · $presence" else "@${person.username}",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = if (person.isEffectivelyOnline()) RoyalEmeraldBright else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
                                                         }
                                                         if (!isFriend && !reqPending) {
                                                             IconButton(onClick = { viewModel.sendFriendRequest(person) }) {
@@ -741,6 +804,11 @@ fun HomeScreen(
             }
         }
 
+        // Live Instagram-style Background Upload Queue Progress Banner
+        item(key = "active_uploads_banner") {
+            ActiveUploadsBanner()
+        }
+
         // 24-Hour Stories Row (Grouped per user, live seen/unseen rings)
         item {
             LazyRow(
@@ -900,27 +968,49 @@ fun HomeScreen(
             }
         }
 
-        // Feed Filters: For You | Friends | Communities
+        // Feed Filters: For You | Friends | Communities + Trending Hashtags
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = selectedFilter == 0,
-                    onClick = { selectedFilter = 0 },
-                    label = { Text("For You") },
-                    modifier = Modifier.testTag("filter_for_you")
-                )
-                FilterChip(
-                    selected = selectedFilter == 1,
-                    onClick = { selectedFilter = 1 },
-                    label = { Text("Friends") },
-                    modifier = Modifier.testTag("filter_friends")
-                )
-                FilterChip(
-                    selected = selectedFilter == 2,
-                    onClick = { selectedFilter = 2 },
-                    label = { Text("Communities") },
-                    modifier = Modifier.testTag("filter_communities")
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = selectedFilter == 0,
+                        onClick = { selectedFilter = 0 },
+                        label = { Text("For You") },
+                        modifier = Modifier.testTag("filter_for_you")
+                    )
+                    FilterChip(
+                        selected = selectedFilter == 1,
+                        onClick = { selectedFilter = 1 },
+                        label = { Text("Friends") },
+                        modifier = Modifier.testTag("filter_friends")
+                    )
+                    FilterChip(
+                        selected = selectedFilter == 2,
+                        onClick = { selectedFilter = 2 },
+                        label = { Text("Communities") },
+                        modifier = Modifier.testTag("filter_communities")
+                    )
+                }
+                if (trendingTags.isNotEmpty() || activeHashtagFilter != null) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (activeHashtagFilter != null) {
+                            item(key = "clear_tag") {
+                                FilterChip(
+                                    selected = true,
+                                    onClick = { activeHashtagFilter = null },
+                                    label = { Text("#$activeHashtagFilter ✕", style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                        items(trendingTags.filter { !it.equals(activeHashtagFilter, ignoreCase = true) }, key = { "tag_$it" }) { tag ->
+                            FilterChip(
+                                selected = false,
+                                onClick = { activeHashtagFilter = tag },
+                                label = { Text("#$tag", style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                }
             }
         }
 

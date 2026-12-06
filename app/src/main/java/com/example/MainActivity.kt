@@ -58,6 +58,7 @@ import com.example.core.AppUpdateManager
 import com.example.core.AppUpdateState
 import com.example.core.CircleNotificationManager
 import com.example.core.FirebaseInitHelper
+import com.example.core.PresenceManager
 import com.example.core.ThemePreferenceState
 import com.example.core.ThemePreferences
 import com.example.core.configureAppCheck
@@ -321,6 +322,16 @@ private fun CircleAuthenticatedApp(
         }
     }
 
+    // Keep real-time PresenceManager privacy flags synchronized with UserProfile
+    LaunchedEffect(currentProfile?.showOnlineStatus, currentProfile?.showLastSeen) {
+        currentProfile?.let { p ->
+            PresenceManager.updatePrivacyPrefs(
+                showOnlineStatus = p.showOnlineStatus,
+                showLastSeen = p.showLastSeen
+            )
+        }
+    }
+
     // Real-time Firestore notification bridge -> Android system push notifications
     LaunchedEffect(notificationsState, currentProfile) {
         val list = (notificationsState as? UiState.Success)?.data ?: return@LaunchedEffect
@@ -403,11 +414,23 @@ private fun CircleAuthenticatedApp(
                 if (!target.secondaryTargetId.isNullOrBlank()) {
                     navController.navigate("community/${target.secondaryTargetId}")
                 } else {
+                    target.targetId?.let { viewModel.setDeepLinkPostId(it) }
                     navigateTopLevel(ROUTE_HOME)
                 }
             }
-            "FRIEND_REQUEST", "FRIEND_ACCEPTED", "FOLLOW" -> navigateTopLevel(ROUTE_PROFILE)
-            "STORY_REACTION", "STORY_REPLY" -> navigateTopLevel(ROUTE_HOME)
+            "FRIEND_REQUEST", "FRIEND_ACCEPTED", "FOLLOW", "FOLLOW_REQUEST", "FOLLOW_ACCEPTED" -> navigateTopLevel(ROUTE_PROFILE)
+            "STORY_REPLY" -> {
+                if (!target.targetId.isNullOrBlank() && target.targetId.contains("_")) {
+                    navController.navigate("private_chat/${target.targetId}")
+                } else {
+                    viewModel.setDeepLinkStoryAuthor(target.secondaryTargetId ?: currentUserId)
+                    navigateTopLevel(ROUTE_HOME)
+                }
+            }
+            "STORY_REACTION" -> {
+                viewModel.setDeepLinkStoryAuthor(target.secondaryTargetId ?: currentUserId)
+                navigateTopLevel(ROUTE_HOME)
+            }
             else -> navigateTopLevel(ROUTE_HOME)
         }
         onConsumeNotificationTarget()

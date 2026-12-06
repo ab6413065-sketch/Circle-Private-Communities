@@ -36,9 +36,12 @@ class CircleFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(remoteMessage: RemoteMessage) {
         super.onMessageReceived(remoteMessage)
+        if (!CircleNotificationManager.isLocalPushEnabled(applicationContext)) return
+
         val data = remoteMessage.data
         val type = data["type"]?.takeIf { it.isNotBlank() } ?: "INFO"
         val targetId = data["targetId"]?.takeIf { it.isNotBlank() }
+        val secondaryTargetId = data["secondaryTargetId"]?.takeIf { it.isNotBlank() }
         val notifId = data["notificationId"]?.takeIf { it.isNotBlank() }
         val title = remoteMessage.notification?.title
             ?: data["title"]
@@ -51,9 +54,9 @@ class CircleFirebaseMessagingService : FirebaseMessagingService() {
             ?: remoteMessage.messageId
             ?: "fcm_${System.currentTimeMillis()}"
 
-        // Mark seen so the Firestore real-time bridge does not duplicate an FCM push
-        if (!notifId.isNullOrBlank()) {
-            CircleNotificationManager.markAlreadySeen(listOf("notif_$notifId"))
+        // Record in persisted dedupe cache so foreground Firestore listener / background worker never duplicates
+        if (!CircleNotificationManager.recordDispatched(applicationContext, dedupeKey)) {
+            return
         }
 
         CircleNotificationManager.showSystemNotification(
@@ -63,6 +66,7 @@ class CircleFirebaseMessagingService : FirebaseMessagingService() {
             title = title,
             body = body,
             targetId = targetId,
+            secondaryTargetId = secondaryTargetId,
             firestoreNotificationId = notifId
         )
     }

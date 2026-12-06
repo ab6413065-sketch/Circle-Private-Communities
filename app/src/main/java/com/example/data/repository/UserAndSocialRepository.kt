@@ -63,11 +63,15 @@ class UserAndSocialRepository(private val db: FirebaseFirestore) {
                 "accountPrivate" to false,
                 "online" to true,
                 "showOnlineStatus" to true,
+                "showLastSeen" to true,
                 "showReadReceipts" to true,
+                "lastActiveAt" to FieldValue.serverTimestamp(),
+                "lastSeenAt" to null,
                 "whoCanFriendRequest" to "EVERYONE",
                 "whoCanFollow" to "EVERYONE",
                 "whoCanSeeFriends" to "EVERYONE",
                 "whoCanMessage" to "EVERYONE",
+                "whoCanReplyToStories" to "EVERYONE",
                 "notifyMessages" to true,
                 "notifyPosts" to true,
                 "notifyLikes" to true,
@@ -96,6 +100,13 @@ class UserAndSocialRepository(private val db: FirebaseFirestore) {
                 "profileBadge" to "MEMBER",
                 "accountPrivate" to false,
                 "online" to true,
+                "showOnlineStatus" to true,
+                "showLastSeen" to true,
+                "lastActiveAt" to FieldValue.serverTimestamp(),
+                "lastSeenAt" to null,
+                "whoCanMessage" to "EVERYONE",
+                "whoCanFollow" to "EVERYONE",
+                "whoCanReplyToStories" to "EVERYONE",
                 "followersCount" to 0L,
                 "friendsCount" to 0L,
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -105,11 +116,33 @@ class UserAndSocialRepository(private val db: FirebaseFirestore) {
             batch.set(db.collection("publicProfiles").document(uid), publicMap)
             batch.commit().await()
         } else {
+            val showOnline = snap.getBoolean("showOnlineStatus") ?: true
+            val showLastSeen = snap.getBoolean("showLastSeen") ?: true
+            val whoCanMsg = snap.getString("whoCanMessage") ?: "EVERYONE"
+            val whoCanFollow = snap.getString("whoCanFollow") ?: "EVERYONE"
+            val whoCanReply = snap.getString("whoCanReplyToStories") ?: "EVERYONE"
             val batch = db.batch()
-            batch.update(docRef, mapOf("online" to true, "updatedAt" to FieldValue.serverTimestamp()))
+            batch.update(
+                docRef,
+                mapOf(
+                    "online" to showOnline,
+                    "lastActiveAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
             batch.set(
                 db.collection("publicProfiles").document(uid),
-                mapOf("userId" to uid, "online" to true, "updatedAt" to FieldValue.serverTimestamp()),
+                mapOf(
+                    "userId" to uid,
+                    "online" to showOnline,
+                    "showOnlineStatus" to showOnline,
+                    "showLastSeen" to showLastSeen,
+                    "whoCanMessage" to whoCanMsg,
+                    "whoCanFollow" to whoCanFollow,
+                    "whoCanReplyToStories" to whoCanReply,
+                    "lastActiveAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
                 SetOptions.merge()
             )
             batch.commit().await()
@@ -228,6 +261,23 @@ class UserAndSocialRepository(private val db: FirebaseFirestore) {
         awaitClose { reg.remove() }
     }
 
+    fun observePublicProfile(targetUid: String): Flow<PublicProfile?> = callbackFlow {
+        if (targetUid.isBlank()) {
+            trySend(null)
+            close()
+            return@callbackFlow
+        }
+        val reg = db.collection("publicProfiles").document(targetUid)
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    trySend(null)
+                    return@addSnapshotListener
+                }
+                trySend(snap?.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE))
+            }
+        awaitClose { reg.remove() }
+    }
+
     /**
      * Strict privacy-first search: returns ZERO results when query is blank.
      * Queries publicProfiles only after the user types a name or @username.
@@ -328,7 +378,8 @@ class UserAndSocialRepository(private val db: FirebaseFirestore) {
         myName: String,
         otherUid: String,
         otherName: String,
-        isRequest: Boolean = false
+        isRequest: Boolean = false,
+        isFriend: Boolean = true
     ): Result<String> = runCatching {
         val uid = requireUid()
         require(otherUid.isNotBlank() && otherUid != uid) { "Select another member to start a conversation." }
@@ -337,6 +388,14 @@ class UserAndSocialRepository(private val db: FirebaseFirestore) {
         val ref = db.collection("privateChats").document(chatId)
         val snap = ref.get().await()
         if (!snap.exists()) {
+            // Respect target user's `whoCanMessage` privacy setting for brand-new conversations
+            val targetPub = runCatching {
+                db.collection("publicProfiles").document(otherUid).get().await()
+                    .toObject(PublicProfile::class.java)
+            }.getOrNull()
+            if (targetPub != null && targetPub.whoCanMessage == "FRIENDS" && !isFriend) {
+                throw IllegalStateException("${otherName.ifBlank { "This user" }} only accepts messages from friends.")
+            }
             ref.set(
                 hashMapOf(
                     "participantUids" to sorted,
@@ -348,6 +407,8 @@ class UserAndSocialRepository(private val db: FirebaseFirestore) {
                     "lastMessageText" to "Private conversation started",
                     "lastMessageSenderId" to uid,
                     "typingUid" to null,
+                    "typingUpdatedAt" to null,
+                    "deliveredByUids" to listOf(uid),
                     "readByUids" to listOf(uid),
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -450,6 +511,8 @@ class UserAndSocialRepository(private val db: FirebaseFirestore) {
                 "replyToId" to replyToId,
                 "replyToSnippet" to replyToSnippet,
                 "reaction" to null,
+                "deliveredToUids" to listOf(uid),
+                "seenByUids" to listOf(uid),
                 "edited" to false,
                 "createdAt" to FieldValue.serverTimestamp()
             )
@@ -460,6 +523,8 @@ class UserAndSocialRepository(private val db: FirebaseFirestore) {
                 "lastMessageText" to preview,
                 "lastMessageSenderId" to uid,
                 "typingUid" to null,
+                "typingUpdatedAt" to null,
+                "deliveredByUids" to listOf(uid),
                 "readByUids" to listOf(uid),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -469,7 +534,7 @@ class UserAndSocialRepository(private val db: FirebaseFirestore) {
             sendNotification(
                 recipientId = recipient,
                 senderName = senderName,
-                type = "MESSAGE",
+                type = if (messageType == "STORY_REPLY") "STORY_REPLY" else "MESSAGE",
                 title = if (chat.isGroup) "${chat.groupName ?: "Group"}: $senderName" else "Message from $senderName",
                 body = preview,
                 targetId = chat.id
@@ -494,14 +559,29 @@ class UserAndSocialRepository(private val db: FirebaseFirestore) {
             .delete().await()
     }
 
-    suspend fun markChatReadAndTyping(chatId: String, participantUids: List<String>, typing: Boolean): Result<Unit> = runCatching {
+    suspend fun markChatDelivered(chatId: String): Result<Unit> = runCatching {
         val uid = requireUid()
         db.collection("privateChats").document(chatId).update(
-            mapOf(
-                "typingUid" to if (typing) uid else null,
-                "readByUids" to participantUids
-            )
+            "deliveredByUids", FieldValue.arrayUnion(uid)
         ).await()
+    }
+
+    suspend fun markChatReadAndTyping(
+        chatId: String,
+        participantUids: List<String>,
+        typing: Boolean,
+        sendReadReceipt: Boolean = true
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val updates = mutableMapOf<String, Any?>(
+            "typingUid" to if (typing) uid else null,
+            "typingUpdatedAt" to if (typing) FieldValue.serverTimestamp() else null,
+            "deliveredByUids" to FieldValue.arrayUnion(uid)
+        )
+        if (sendReadReceipt) {
+            updates["readByUids"] = FieldValue.arrayUnion(uid)
+        }
+        db.collection("privateChats").document(chatId).update(updates).await()
     }
 
     suspend fun updateProfile(
@@ -566,7 +646,9 @@ class UserAndSocialRepository(private val db: FirebaseFirestore) {
         whoCanFriendRequest: String,
         whoCanFollow: String,
         whoCanSeeFriends: String,
-        whoCanMessage: String
+        whoCanMessage: String,
+        showLastSeen: Boolean = true,
+        whoCanReplyToStories: String = "EVERYONE"
     ): Result<Unit> = runCatching {
         val uid = requireUid()
         val batch = db.batch()
@@ -575,17 +657,31 @@ class UserAndSocialRepository(private val db: FirebaseFirestore) {
             mapOf(
                 "accountPrivate" to accountPrivate,
                 "showOnlineStatus" to showOnlineStatus,
+                "showLastSeen" to showLastSeen,
                 "showReadReceipts" to showReadReceipts,
                 "whoCanFriendRequest" to whoCanFriendRequest,
                 "whoCanFollow" to whoCanFollow,
                 "whoCanSeeFriends" to whoCanSeeFriends,
                 "whoCanMessage" to whoCanMessage,
+                "whoCanReplyToStories" to whoCanReplyToStories,
+                "online" to showOnlineStatus,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
         )
         batch.set(
             db.collection("publicProfiles").document(uid),
-            mapOf("userId" to uid, "accountPrivate" to accountPrivate, "online" to showOnlineStatus),
+            mapOf(
+                "userId" to uid,
+                "accountPrivate" to accountPrivate,
+                "online" to showOnlineStatus,
+                "showOnlineStatus" to showOnlineStatus,
+                "showLastSeen" to showLastSeen,
+                "whoCanMessage" to whoCanMessage,
+                "whoCanFollow" to whoCanFollow,
+                "whoCanReplyToStories" to whoCanReplyToStories,
+                "lastActiveAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ),
             SetOptions.merge()
         )
         batch.commit().await()
@@ -664,13 +760,18 @@ class UserAndSocialRepository(private val db: FirebaseFirestore) {
     suspend fun setOnlineStatus(online: Boolean) {
         val uid = Firebase.auth.currentUser?.uid ?: return
         runCatching {
-            val batch = db.batch()
-            batch.update(db.collection("users").document(uid), "online", online)
-            batch.set(
-                db.collection("publicProfiles").document(uid),
-                mapOf("userId" to uid, "online" to online),
-                SetOptions.merge()
+            val payload = hashMapOf<String, Any>(
+                "userId" to uid,
+                "online" to online,
+                "lastActiveAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (!online) {
+                payload["lastSeenAt"] = FieldValue.serverTimestamp()
+            }
+            val batch = db.batch()
+            batch.set(db.collection("users").document(uid), payload, SetOptions.merge())
+            batch.set(db.collection("publicProfiles").document(uid), payload, SetOptions.merge())
             batch.commit().await()
         }
     }

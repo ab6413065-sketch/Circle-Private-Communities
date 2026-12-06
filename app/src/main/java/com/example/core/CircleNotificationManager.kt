@@ -24,6 +24,7 @@ object CircleNotificationManager {
     const val CHANNEL_SOCIAL = "circle_social"
     const val CHANNEL_COMMUNITIES = "circle_communities"
     const val CHANNEL_ANNOUNCEMENTS = "circle_announcements"
+    const val CHANNEL_UPLOADS = "circle_uploads"
 
     const val EXTRA_NOTIF_TYPE = "circle_extra_notif_type"
     const val EXTRA_NOTIF_TARGET_ID = "circle_extra_notif_target_id"
@@ -32,6 +33,9 @@ object CircleNotificationManager {
 
     private const val PREFS_NAME = "circle_push_prefs"
     private const val KEY_FCM_TOKEN = "fcm_token"
+    private const val KEY_DISPATCHED_KEYS = "dispatched_notif_keys"
+    private const val KEY_PUSH_ENABLED = "local_push_enabled"
+    private const val MAX_PERSISTED_KEYS = 200
 
     // Deduplicate notifications dispatched during the current app process
     private val dispatchedIds: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
@@ -69,6 +73,14 @@ object CircleNotificationManager {
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = context.getString(R.string.notif_channel_announcements_desc)
+            },
+            NotificationChannel(
+                CHANNEL_UPLOADS,
+                "Media Uploads",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Background photo, video, and story upload progress"
+                setShowBadge(false)
             }
         )
         manager.createNotificationChannels(channels)
@@ -102,6 +114,24 @@ object CircleNotificationManager {
         }.getOrNull()
     }
 
+    fun setLocalPushEnabled(context: Context, enabled: Boolean) {
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_PUSH_ENABLED, enabled)
+                .apply()
+        }
+    }
+
+    fun isLocalPushEnabled(context: Context): Boolean {
+        return runCatching {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_PUSH_ENABLED, true)
+        }.getOrDefault(true)
+    }
+
     fun shouldNotifyUser(profile: UserProfile?, type: String): Boolean {
         if (profile == null) return true
         if (!profile.pushEnabled) return false
@@ -109,7 +139,7 @@ object CircleNotificationManager {
             "MESSAGE", "COMMUNITY_MESSAGE", "STORY_REPLY" -> profile.notifyMessages
             "LIKE", "STORY_REACTION" -> profile.notifyLikes
             "COMMENT", "REPLY" -> profile.notifyComments
-            "FRIEND_REQUEST", "FRIEND_ACCEPTED", "FOLLOW" -> profile.notifyFriendRequests
+            "FRIEND_REQUEST", "FRIEND_ACCEPTED", "FOLLOW", "FOLLOW_REQUEST", "FOLLOW_ACCEPTED" -> profile.notifyFriendRequests
             "INVITE" -> profile.notifyInvites
             "ANNOUNCEMENT", "UPDATE" -> profile.notifyAnnouncements
             "MENTION" -> profile.notifyMentions
@@ -122,15 +152,75 @@ object CircleNotificationManager {
         "MESSAGE", "STORY_REPLY" -> CHANNEL_MESSAGES
         "INVITE", "COMMUNITY_MESSAGE" -> CHANNEL_COMMUNITIES
         "ANNOUNCEMENT", "UPDATE" -> CHANNEL_ANNOUNCEMENTS
+        "UPLOAD" -> CHANNEL_UPLOADS
         else -> CHANNEL_SOCIAL
     }
 
-    fun markAlreadySeen(ids: Collection<String>) {
+    fun markAlreadySeen(ids: Collection<String>, context: Context? = null) {
         dispatchedIds.addAll(ids)
+        if (context != null && ids.isNotEmpty()) {
+            persistDispatchedKeys(context, ids)
+        }
     }
 
-    fun clearSessionCache() {
+    fun wasDispatched(context: Context, key: String): Boolean {
+        if (dispatchedIds.contains(key)) return true
+        val persisted = loadPersistedKeys(context)
+        if (persisted.contains(key)) {
+            dispatchedIds.add(key)
+            return true
+        }
+        return false
+    }
+
+    fun recordDispatched(context: Context, key: String): Boolean {
+        if (wasDispatched(context, key)) return false
+        dispatchedIds.add(key)
+        persistDispatchedKeys(context, listOf(key))
+        return true
+    }
+
+    fun clearSessionCache(context: Context? = null) {
         dispatchedIds.clear()
+        if (context != null) {
+            runCatching {
+                context.applicationContext
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .remove(KEY_DISPATCHED_KEYS)
+                    .apply()
+            }
+        }
+    }
+
+    private fun loadPersistedKeys(context: Context): Set<String> {
+        return runCatching {
+            val raw = context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_DISPATCHED_KEYS, null)
+                .orEmpty()
+            if (raw.isBlank()) emptySet() else raw.split("|").filter { it.isNotBlank() }.toSet()
+        }.getOrDefault(emptySet())
+    }
+
+    private fun persistDispatchedKeys(context: Context, newKeys: Collection<String>) {
+        runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val existing = prefs.getString(KEY_DISPATCHED_KEYS, null)
+                .orEmpty()
+                .split("|")
+                .filter { it.isNotBlank() }
+                .toMutableList()
+            for (k in newKeys) {
+                if (k.isNotBlank() && !existing.contains(k)) existing.add(k)
+            }
+            val trimmed = if (existing.size > MAX_PERSISTED_KEYS) {
+                existing.takeLast(MAX_PERSISTED_KEYS)
+            } else {
+                existing
+            }
+            prefs.edit().putString(KEY_DISPATCHED_KEYS, trimmed.joinToString("|")).apply()
+        }
     }
 
     fun notifyFirestoreItemIfNew(
@@ -140,7 +230,7 @@ object CircleNotificationManager {
     ): Boolean {
         val dedupeKey = "notif_${item.id}"
         if (item.id.isBlank() || item.read) return false
-        if (!dispatchedIds.add(dedupeKey)) return false
+        if (!recordDispatched(context, dedupeKey)) return false
         if (!shouldNotifyUser(profile, item.type)) return false
 
         return showSystemNotification(
@@ -162,7 +252,7 @@ object CircleNotificationManager {
     ): Boolean {
         val dedupeKey = "ann_${announcement.id}"
         if (announcement.id.isBlank() || !announcement.active) return false
-        if (!dispatchedIds.add(dedupeKey)) return false
+        if (!recordDispatched(context, dedupeKey)) return false
         if (!shouldNotifyUser(profile, "ANNOUNCEMENT")) return false
 
         return showSystemNotification(
@@ -233,13 +323,47 @@ object CircleNotificationManager {
         }.getOrDefault(false)
     }
 
+    fun showUploadProgressNotification(
+        context: Context,
+        uploadId: String,
+        title: String,
+        status: String,
+        progressPercent: Int,
+        ongoing: Boolean
+    ) {
+        if (!hasNotificationPermission(context)) return
+        createNotificationChannels(context)
+        val notifId = "upload_$uploadId".hashCode()
+        val builder = NotificationCompat.Builder(context, CHANNEL_UPLOADS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title.take(90))
+            .setContentText(status.take(180))
+            .setOngoing(ongoing)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(!ongoing)
+        if (ongoing) {
+            builder.setProgress(100, progressPercent.coerceIn(0, 100), progressPercent <= 0)
+        } else {
+            builder.setProgress(0, 0, false)
+        }
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notifId, builder.build())
+        }
+    }
+
+    fun cancelUploadNotification(context: Context, uploadId: String) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel("upload_$uploadId".hashCode())
+        }
+    }
+
     fun sendTestNotification(context: Context): Boolean {
         return showSystemNotification(
             context = context,
             notificationKey = "test_${System.currentTimeMillis()}",
             type = "ANNOUNCEMENT",
             title = "Circle Push Notifications Active",
-            body = "You'll receive real-time alerts for messages, likes, comments, friend requests, community invites, and updates.",
+            body = "You'll receive real-time alerts for messages, likes, comments, story reactions, friend requests, community invites, and updates.",
             targetId = null
         )
     }

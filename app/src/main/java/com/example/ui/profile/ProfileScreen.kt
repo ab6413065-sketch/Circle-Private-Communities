@@ -64,6 +64,8 @@ import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
@@ -186,6 +188,8 @@ fun ProfileScreen(
     val outgoingReqState by viewModel.outgoingFriendRequestsState.collectAsStateWithLifecycle()
     val followersState by viewModel.followersState.collectAsStateWithLifecycle()
     val followingState by viewModel.followingState.collectAsStateWithLifecycle()
+    val closeFriends by viewModel.closeFriendsState.collectAsStateWithLifecycle()
+    val incomingFollowRequests by viewModel.incomingFollowRequestsState.collectAsStateWithLifecycle()
     val friendSearchState by viewModel.friendSearchResults.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     val storyGroupsByAuthor by viewModel.activeStoryGroupsByAuthorState.collectAsStateWithLifecycle()
@@ -211,6 +215,9 @@ fun ProfileScreen(
     val blockedUsers = (blockedUsersState as? UiState.Success)?.data ?: emptyList()
     val myReports = (myReportsState as? UiState.Success)?.data ?: emptyList()
     val friends = (friendsState as? UiState.Success)?.data ?: emptyList()
+    val closeFriendUidSet = remember(closeFriends) {
+        closeFriends.map { it.friendUid.ifBlank { it.id } }.toSet()
+    }
     val incomingRequests = (incomingReqState as? UiState.Success)?.data ?: emptyList()
     val outgoingReqUids = remember(outgoingReqState) {
         ((outgoingReqState as? UiState.Success)?.data ?: emptyList()).map { it.toUid }.toSet()
@@ -723,8 +730,9 @@ fun ProfileScreen(
             ) {
                 Text("Friends & Following", style = MaterialTheme.typography.headlineMedium)
                 Spacer(Modifier.height(8.dp))
+                val totalPendingRequests = incomingRequests.size + incomingFollowRequests.size
                 ScrollableTabRow(selectedTabIndex = socialGraphTab, edgePadding = 0.dp) {
-                    Tab(selected = socialGraphTab == 0, onClick = { socialGraphTab = 0 }, text = { Text("Requests (${incomingRequests.size})") })
+                    Tab(selected = socialGraphTab == 0, onClick = { socialGraphTab = 0 }, text = { Text("Requests ($totalPendingRequests)") })
                     Tab(selected = socialGraphTab == 1, onClick = { socialGraphTab = 1 }, text = { Text("Friends (${friends.size})") })
                     Tab(selected = socialGraphTab == 2, onClick = { socialGraphTab = 2 }, text = { Text("Followers (${followers.size})") })
                     Tab(selected = socialGraphTab == 3, onClick = { socialGraphTab = 3 }, text = { Text("Following (${following.size})") })
@@ -753,20 +761,44 @@ fun ProfileScreen(
                 ) {
                     when (socialGraphTab) {
                         0 -> {
-                            if (incomingRequests.isEmpty()) {
-                                item { Text("No pending friend requests.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            if (incomingRequests.isEmpty() && incomingFollowRequests.isEmpty()) {
+                                item { Text("No pending friend or follow requests.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             } else {
-                                items(incomingRequests, key = { it.id }) { req ->
-                                    GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp) {
-                                        Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            UserAvatar(req.fromName, req.fromAvatarData, size = 40.dp)
-                                            Spacer(Modifier.width(10.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(req.fromName, style = MaterialTheme.typography.titleSmall)
-                                                Text("@${req.fromUsername}", style = MaterialTheme.typography.labelSmall)
+                                if (incomingFollowRequests.isNotEmpty()) {
+                                    item(key = "follow_req_header") {
+                                        Text("Follow Requests (Private Account)", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
+                                    }
+                                    items(incomingFollowRequests, key = { "foll_${it.id}" }) { req ->
+                                        GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp) {
+                                            Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                UserAvatar(req.fromName, req.fromAvatarData, size = 40.dp)
+                                                Spacer(Modifier.width(10.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(req.fromName, style = MaterialTheme.typography.titleSmall)
+                                                    Text("@${req.fromUsername} · wants to follow", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                                TextButton(onClick = { viewModel.rejectFollowRequest(req.id) }) { Text("Decline") }
+                                                Button(onClick = { viewModel.approveFollowRequest(req) }) { Text("Approve") }
                                             }
-                                            TextButton(onClick = { viewModel.rejectFriendRequest(req.id) }) { Text("Decline") }
-                                            Button(onClick = { viewModel.acceptFriendRequest(req) }) { Text("Accept") }
+                                        }
+                                    }
+                                }
+                                if (incomingRequests.isNotEmpty()) {
+                                    item(key = "friend_req_header") {
+                                        Text("Friend Requests", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                    items(incomingRequests, key = { it.id }) { req ->
+                                        GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp) {
+                                            Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                UserAvatar(req.fromName, req.fromAvatarData, size = 40.dp)
+                                                Spacer(Modifier.width(10.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(req.fromName, style = MaterialTheme.typography.titleSmall)
+                                                    Text("@${req.fromUsername}", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                                TextButton(onClick = { viewModel.rejectFriendRequest(req.id) }) { Text("Decline") }
+                                                Button(onClick = { viewModel.acceptFriendRequest(req) }) { Text("Accept") }
+                                            }
                                         }
                                     }
                                 }
@@ -776,8 +808,16 @@ fun ProfileScreen(
                             if (friends.isEmpty()) {
                                 item { Text("No friends added yet. Use Find Friends to search by name or @username!", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             } else {
+                                item(key = "close_friends_tip") {
+                                    Text(
+                                        "Tap the star icon to add or remove a friend from your Close Friends list for private stories.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                                 items(friends, key = { it.friendUid.ifBlank { it.id } }) { f ->
                                     val resolvedUid = f.friendUid.ifBlank { f.id }
+                                    val isCloseFriend = closeFriendUidSet.contains(resolvedUid)
                                     val friendStory = storyGroupsByAuthor[resolvedUid]
                                     val hasFriendStory = friendStory != null && friendStory.stories.isNotEmpty()
                                     GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp) {
@@ -798,7 +838,22 @@ fun ProfileScreen(
                                             Spacer(Modifier.width(10.dp))
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(f.displayName, style = MaterialTheme.typography.titleSmall)
-                                                Text("@${f.username}", style = MaterialTheme.typography.labelSmall)
+                                                Text(
+                                                    if (isCloseFriend) "@${f.username} · Close Friend" else "@${f.username}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (isCloseFriend) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    viewModel.toggleCloseFriend(f, !isCloseFriend)
+                                                }
+                                            ) {
+                                                Icon(
+                                                    if (isCloseFriend) Icons.Default.Star else Icons.Default.StarBorder,
+                                                    contentDescription = if (isCloseFriend) "Remove Close Friend" else "Add Close Friend",
+                                                    tint = if (isCloseFriend) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
                                             }
                                             OutlinedButton(onClick = {
                                                 showSocialGraphSheet = false
@@ -938,7 +993,7 @@ fun ProfileScreen(
                                                             size = 40.dp,
                                                             hasActiveStory = hasSearchStory,
                                                             hasUnseenStory = searchStory?.hasUnseen == true,
-                                                            online = p.online,
+                                                            online = p.isEffectivelyOnline(),
                                                             onClick = if (hasSearchStory) {
                                                                 {
                                                                     showSocialGraphSheet = false
@@ -981,11 +1036,13 @@ fun ProfileScreen(
     if (showSettingsSheet && profile != null) {
         var privAccount by remember(profile) { mutableStateOf(profile.accountPrivate) }
         var showOnline by remember(profile) { mutableStateOf(profile.showOnlineStatus) }
+        var showLastSeen by remember(profile) { mutableStateOf(profile.showLastSeen) }
         var showReadReceipts by remember(profile) { mutableStateOf(profile.showReadReceipts) }
         var whoFriendReq by remember(profile) { mutableStateOf(profile.whoCanFriendRequest) }
         var whoFollow by remember(profile) { mutableStateOf(profile.whoCanFollow) }
         var whoSeeFriends by remember(profile) { mutableStateOf(profile.whoCanSeeFriends) }
         var whoMessage by remember(profile) { mutableStateOf(profile.whoCanMessage) }
+        var whoReplyStories by remember(profile) { mutableStateOf(profile.whoCanReplyToStories) }
 
         ModalBottomSheet(onDismissRequest = { showSettingsSheet = false }) {
             Column(
@@ -1023,10 +1080,17 @@ fun ProfileScreen(
                 GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Privacy Controls", style = MaterialTheme.typography.titleMedium)
-                        PrefToggleRow("Private Account", privAccount, { privAccount = it })
+                        PrefToggleRow("Private Account (Approve Followers)", privAccount, { privAccount = it })
                         PrefToggleRow("Show Online Status", showOnline, { showOnline = it })
+                        PrefToggleRow("Show Last Seen", showLastSeen, { showLastSeen = it })
                         PrefToggleRow("Show Read Receipts", showReadReceipts, { showReadReceipts = it })
 
+                        Text("Who can follow you", style = MaterialTheme.typography.labelMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("EVERYONE", "APPROVAL").forEach { opt ->
+                                FilterChip(selected = whoFollow == opt, onClick = { whoFollow = opt }, label = { Text(if (opt == "APPROVAL") "Approval Required" else "Everyone", style = MaterialTheme.typography.labelSmall) })
+                            }
+                        }
                         Text("Who can send friend requests", style = MaterialTheme.typography.labelMedium)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf("EVERYONE", "FRIENDS_OF_FRIENDS", "NOBODY").forEach { opt ->
@@ -1039,9 +1103,25 @@ fun ProfileScreen(
                                 FilterChip(selected = whoMessage == opt, onClick = { whoMessage = opt }, label = { Text(opt, style = MaterialTheme.typography.labelSmall) })
                             }
                         }
+                        Text("Who can reply to your stories", style = MaterialTheme.typography.labelMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("EVERYONE", "FRIENDS", "OFF").forEach { opt ->
+                                FilterChip(selected = whoReplyStories == opt, onClick = { whoReplyStories = opt }, label = { Text(opt, style = MaterialTheme.typography.labelSmall) })
+                            }
+                        }
                         Button(
                             onClick = {
-                                viewModel.updatePrivacySettings(privAccount, showOnline, showReadReceipts, whoFriendReq, whoFollow, whoSeeFriends, whoMessage)
+                                viewModel.updatePrivacySettings(
+                                    accountPrivate = privAccount,
+                                    showOnlineStatus = showOnline,
+                                    showReadReceipts = showReadReceipts,
+                                    whoCanFriendRequest = whoFriendReq,
+                                    whoCanFollow = whoFollow,
+                                    whoCanSeeFriends = whoSeeFriends,
+                                    whoCanMessage = whoMessage,
+                                    showLastSeen = showLastSeen,
+                                    whoCanReplyToStories = whoReplyStories
+                                )
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("Save Privacy Controls") }
@@ -1405,6 +1485,7 @@ fun ProfileScreen(
                     viewModel.openPrivateChatWith(story.authorId, story.authorName, onOpenPrivateChat)
                 }
             },
+            onReplyInline = { story, text -> viewModel.replyToStoryInline(story, text) },
             onDelete = { story -> viewModel.deleteStory(story.id) },
             onDismiss = { viewingStoryAuthorId = null }
         )

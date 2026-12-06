@@ -4,7 +4,9 @@ import android.util.Log
 import com.example.core.CloudStorageUploader
 import com.example.core.OperationType
 import com.example.core.handleFirestoreError
+import com.example.data.model.CloseFriendRecord
 import com.example.data.model.FollowRecord
+import com.example.data.model.FollowRequest
 import com.example.data.model.FriendRecord
 import com.example.data.model.FriendRequest
 import com.example.data.model.PostComment
@@ -128,7 +130,12 @@ class SocialGraphAndFeedRepository(private val db: FirebaseFirestore) {
         pollQuestion: String? = null,
         pollOptions: List<String> = emptyList(),
         pollExpiresInHours: Int? = null,
-        sharedFromAuthor: String? = null
+        sharedFromAuthor: String? = null,
+        musicTrackId: String? = null,
+        musicTitle: String? = null,
+        musicArtist: String? = null,
+        musicStartSec: Int = 0,
+        musicClipDurationSec: Int = 30
     ): Result<String> = runCatching {
         val uid = requireUid()
         val safeVideoUrl = CloudStorageUploader.sanitizeCloudUrlOrNull(videoUrl)
@@ -174,6 +181,11 @@ class SocialGraphAndFeedRepository(private val db: FirebaseFirestore) {
                 "shareCount" to 0L,
                 "viewCount" to 0L,
                 "edited" to false,
+                "musicTrackId" to musicTrackId,
+                "musicTitle" to musicTitle,
+                "musicArtist" to musicArtist,
+                "musicStartSec" to musicStartSec,
+                "musicClipDurationSec" to musicClipDurationSec,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -432,6 +444,29 @@ class SocialGraphAndFeedRepository(private val db: FirebaseFirestore) {
             attachStoryQuery("fl_public_$followUid", followUid, "PUBLIC")
         }
 
+        // Also observe CLOSE_FRIENDS stories explicitly shared with the signed-in user
+        val myUid = Firebase.auth.currentUser?.uid
+        if (!myUid.isNullOrBlank()) {
+            val cfReg = db.collection("stories")
+                .whereArrayContains("allowedViewerUids", myUid)
+                .limit(30)
+                .addSnapshotListener { snap, err ->
+                    if (err != null) {
+                        Log.w("CircleStories", "Close friends story listener skipped: ${err.message}")
+                        buckets.remove("close_friends_shared")
+                        emitCombined()
+                        return@addSnapshotListener
+                    }
+                    val nowSec = System.currentTimeMillis() / 1000L
+                    val items = (snap?.documents?.mapNotNull {
+                        it.toObject(StoryItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    } ?: emptyList()).filter { it.isActiveAt(nowSec) }
+                    buckets["close_friends_shared"] = items
+                    emitCombined()
+                }
+            registrations.add(cfReg)
+        }
+
         awaitClose {
             registrations.forEach { runCatching { it.remove() } }
         }
@@ -443,14 +478,24 @@ class SocialGraphAndFeedRepository(private val db: FirebaseFirestore) {
         videoUrl: String?,
         mediaType: String,
         caption: String,
-        audience: String
+        audience: String,
+        allowedViewerUids: List<String> = emptyList(),
+        musicTrackId: String? = null,
+        musicTitle: String? = null,
+        musicArtist: String? = null,
+        musicStartSec: Int = 0,
+        musicClipDurationSec: Int = 15
     ): Result<Unit> = runCatching {
         val uid = requireUid()
         val safeVideoUrl = CloudStorageUploader.sanitizeCloudUrlOrNull(videoUrl)
         if (mediaType == "VIDEO" && safeVideoUrl == null) {
             throw IllegalArgumentException("Story video must be uploaded to cloud storage before sharing.")
         }
-        val normalizedAudience = if (audience.uppercase() == "FRIENDS") "FRIENDS" else "PUBLIC"
+        val normalizedAudience = when (audience.uppercase()) {
+            "FRIENDS" -> "FRIENDS"
+            "CLOSE_FRIENDS" -> "CLOSE_FRIENDS"
+            else -> "PUBLIC"
+        }
         val expiresAt = Timestamp(Date(System.currentTimeMillis() + 86_400_000L))
         db.collection("stories").add(
             hashMapOf(
@@ -462,8 +507,16 @@ class SocialGraphAndFeedRepository(private val db: FirebaseFirestore) {
                 "mediaType" to mediaType,
                 "caption" to caption.trim().take(280),
                 "audience" to normalizedAudience,
+                "allowedViewerUids" to if (normalizedAudience == "CLOSE_FRIENDS") allowedViewerUids.distinct() else emptyList<String>(),
                 "viewerUids" to emptyList<String>(),
+                "viewerNames" to emptyMap<String, String>(),
                 "reactions" to emptyMap<String, String>(),
+                "reactionNames" to emptyMap<String, String>(),
+                "musicTrackId" to musicTrackId,
+                "musicTitle" to musicTitle,
+                "musicArtist" to musicArtist,
+                "musicStartSec" to musicStartSec,
+                "musicClipDurationSec" to musicClipDurationSec,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "expiresAt" to expiresAt
             )
@@ -473,26 +526,224 @@ class SocialGraphAndFeedRepository(private val db: FirebaseFirestore) {
         throw handleFirestoreError(e as Exception, OperationType.CREATE, "stories")
     }
 
-    suspend fun markStoryViewed(story: StoryItem) {
+    suspend fun markStoryViewed(story: StoryItem, viewerName: String = "Circle Member") {
         val uid = Firebase.auth.currentUser?.uid ?: return
         if (story.id.isBlank() || story.authorId == uid || story.viewerUids.contains(uid)) return
         runCatching {
+            val cleanName = viewerName.trim().take(60).ifBlank { "Circle Member" }
             db.collection("stories")
                 .document(story.id)
-                .update("viewerUids", FieldValue.arrayUnion(uid))
+                .update(
+                    mapOf(
+                        "viewerUids" to FieldValue.arrayUnion(uid),
+                        "viewerNames.$uid" to cleanName
+                    )
+                )
                 .await()
         }
     }
 
-    suspend fun reactToStory(story: StoryItem, emoji: String): Result<Unit> = runCatching {
+    /**
+     * Atomically toggles, changes, or removes the current user's emoji reaction on [story].
+     * Tapping the same emoji again removes the reaction (returns `null`).
+     * Tapping a different emoji replaces the user's reaction cleanly without overwriting other users.
+     */
+    suspend fun reactToStory(
+        story: StoryItem,
+        emoji: String,
+        reactorName: String = "Circle Member"
+    ): Result<String?> = runCatching {
         val uid = requireUid()
-        val updated = story.reactions.toMutableMap()
-        updated[uid] = emoji
-        db.collection("stories").document(story.id).update("reactions", updated).await()
+        val cleanName = reactorName.trim().take(60).ifBlank { "Circle Member" }
+        val ref = db.collection("stories").document(story.id)
+        db.runTransaction { tx ->
+            val snap = tx.get(ref)
+            val existingReactions = (snap.get("reactions") as? Map<*, *>)
+                ?.entries
+                ?.mapNotNull { (k, v) ->
+                    val ks = k as? String
+                    val vs = v as? String
+                    if (ks != null && vs != null) ks to vs else null
+                }
+                ?.toMap()
+                ?.toMutableMap()
+                ?: story.reactions.toMutableMap()
+            val existingNames = (snap.get("reactionNames") as? Map<*, *>)
+                ?.entries
+                ?.mapNotNull { (k, v) ->
+                    val ks = k as? String
+                    val vs = v as? String
+                    if (ks != null && vs != null) ks to vs else null
+                }
+                ?.toMap()
+                ?.toMutableMap()
+                ?: story.reactionNames.toMutableMap()
+
+            val previous = existingReactions[uid]
+            val resultingEmoji: String? = if (previous == emoji) {
+                existingReactions.remove(uid)
+                existingNames.remove(uid)
+                null
+            } else {
+                existingReactions[uid] = emoji
+                existingNames[uid] = cleanName
+                emoji
+            }
+            tx.update(
+                ref,
+                mapOf(
+                    "reactions" to existingReactions,
+                    "reactionNames" to existingNames
+                )
+            )
+            resultingEmoji
+        }.await()
     }
 
     suspend fun deleteStory(storyId: String): Result<Unit> = runCatching {
         db.collection("stories").document(storyId).delete().await()
+    }
+
+    // -------------------------------------------------------------------------
+    // CLOSE FRIENDS & PRIVATE ACCOUNT FOLLOW REQUESTS
+    // -------------------------------------------------------------------------
+
+    fun observeCloseFriends(uid: String): Flow<List<CloseFriendRecord>> = callbackFlow {
+        val reg = db.collection("users").document(uid).collection("closeFriends")
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    trySend(emptyList())
+                    return@addSnapshotListener
+                }
+                val list = (snap?.documents?.mapNotNull {
+                    it.toObject(CloseFriendRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                } ?: emptyList()).sortedBy { it.displayName.lowercase() }
+                trySend(list)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    suspend fun setCloseFriend(friend: FriendRecord, isCloseFriend: Boolean): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val fUid = friend.friendUid.ifBlank { friend.id }
+        val ref = db.collection("users").document(uid).collection("closeFriends").document(fUid)
+        if (isCloseFriend) {
+            ref.set(
+                hashMapOf(
+                    "friendUid" to fUid,
+                    "displayName" to friend.displayName,
+                    "username" to friend.username,
+                    "avatarData" to friend.avatarData,
+                    "addedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } else {
+            ref.delete().await()
+        }
+    }
+
+    fun observeIncomingFollowRequests(uid: String): Flow<List<FollowRequest>> = callbackFlow {
+        val reg = db.collection("followRequests")
+            .whereEqualTo("toUid", uid)
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    trySend(emptyList())
+                    return@addSnapshotListener
+                }
+                val list = (snap?.documents?.mapNotNull {
+                    it.toObject(FollowRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                } ?: emptyList())
+                    .filter { it.status == "PENDING" }
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
+                trySend(list)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    fun observeOutgoingFollowRequests(uid: String): Flow<List<FollowRequest>> = callbackFlow {
+        val reg = db.collection("followRequests")
+            .whereEqualTo("fromUid", uid)
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    trySend(emptyList())
+                    return@addSnapshotListener
+                }
+                val list = (snap?.documents?.mapNotNull {
+                    it.toObject(FollowRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                } ?: emptyList())
+                    .filter { it.status == "PENDING" }
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
+                trySend(list)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    suspend fun sendFollowRequest(myProfile: UserProfile, target: PublicProfile): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val reqId = "${uid}_${target.userId}"
+        db.collection("followRequests").document(reqId).set(
+            hashMapOf(
+                "fromUid" to uid,
+                "fromName" to myProfile.displayName,
+                "fromUsername" to myProfile.username,
+                "fromAvatarData" to myProfile.avatarData,
+                "toUid" to target.userId,
+                "toName" to target.displayName,
+                "status" to "PENDING",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Unit
+    }.recoverCatching { e ->
+        throw handleFirestoreError(e as Exception, OperationType.CREATE, "followRequests")
+    }
+
+    suspend fun approveFollowRequest(myProfile: UserProfile, request: FollowRequest): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val batch = db.batch()
+        batch.update(
+            db.collection("followRequests").document(request.id),
+            mapOf("status" to "APPROVED", "updatedAt" to FieldValue.serverTimestamp())
+        )
+        batch.set(
+            db.collection("users").document(uid).collection("followers").document(request.fromUid),
+            hashMapOf(
+                "userId" to request.fromUid,
+                "displayName" to request.fromName,
+                "username" to request.fromUsername,
+                "avatarData" to request.fromAvatarData,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+        )
+        batch.set(
+            db.collection("users").document(request.fromUid).collection("following").document(uid),
+            hashMapOf(
+                "userId" to uid,
+                "displayName" to myProfile.displayName,
+                "username" to myProfile.username,
+                "avatarData" to myProfile.avatarData,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+        )
+        batch.update(
+            db.collection("users").document(uid),
+            mapOf("followersCount" to FieldValue.increment(1L), "updatedAt" to FieldValue.serverTimestamp())
+        )
+        batch.update(
+            db.collection("publicProfiles").document(uid),
+            mapOf("followersCount" to FieldValue.increment(1L), "updatedAt" to FieldValue.serverTimestamp())
+        )
+        batch.commit().await()
+        Unit
+    }.recoverCatching { e ->
+        throw handleFirestoreError(e as Exception, OperationType.WRITE, "followRequests/approve")
+    }
+
+    suspend fun rejectFollowRequest(requestId: String): Result<Unit> = runCatching {
+        db.collection("followRequests").document(requestId).update(
+            mapOf("status" to "REJECTED", "updatedAt" to FieldValue.serverTimestamp())
+        ).await()
     }
 
     // -------------------------------------------------------------------------

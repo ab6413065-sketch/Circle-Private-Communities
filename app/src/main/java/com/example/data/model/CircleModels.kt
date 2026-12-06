@@ -47,11 +47,15 @@ data class UserProfile(
     val accountPrivate: Boolean = false,
     val online: Boolean = true,
     val showOnlineStatus: Boolean = true,
+    val showLastSeen: Boolean = true,
     val showReadReceipts: Boolean = true,
+    val lastSeenAt: Timestamp? = null,
+    val lastActiveAt: Timestamp? = null,
     val whoCanFriendRequest: String = "EVERYONE", // EVERYONE, FRIENDS_OF_FRIENDS, NOBODY
     val whoCanFollow: String = "EVERYONE", // EVERYONE, APPROVAL
     val whoCanSeeFriends: String = "EVERYONE", // EVERYONE, FRIENDS, ONLY_ME
     val whoCanMessage: String = "EVERYONE", // EVERYONE, FRIENDS
+    val whoCanReplyToStories: String = "EVERYONE", // EVERYONE, FRIENDS, OFF
     val notifyMessages: Boolean = true,
     val notifyPosts: Boolean = true,
     val notifyLikes: Boolean = true,
@@ -73,6 +77,8 @@ data class UserProfile(
     val updatedAt: Timestamp? = null
 )
 
+const val PRESENCE_STALE_WINDOW_MS = 120_000L
+
 @Keep
 @IgnoreExtraProperties
 data class PublicProfile(
@@ -86,10 +92,38 @@ data class PublicProfile(
     val profileBadge: String = "MEMBER",
     val accountPrivate: Boolean = false,
     val online: Boolean = false,
+    val showOnlineStatus: Boolean = true,
+    val showLastSeen: Boolean = true,
+    val lastSeenAt: Timestamp? = null,
+    val lastActiveAt: Timestamp? = null,
+    val whoCanMessage: String = "EVERYONE",
+    val whoCanFollow: String = "EVERYONE",
+    val whoCanReplyToStories: String = "EVERYONE",
     val followersCount: Long = 0L,
     val friendsCount: Long = 0L,
     val updatedAt: Timestamp? = null
-)
+) {
+    fun isEffectivelyOnline(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!online || !showOnlineStatus) return false
+        val refMs = (lastActiveAt ?: updatedAt)?.toDate()?.time ?: return false
+        val ageMs = nowMs - refMs
+        return ageMs in -30_000L..PRESENCE_STALE_WINDOW_MS
+    }
+
+    fun presenceSubtitle(nowMs: Long = System.currentTimeMillis()): String {
+        if (isEffectivelyOnline(nowMs)) return "Online"
+        if (!showLastSeen) return "Offline"
+        val refMs = (lastSeenAt ?: lastActiveAt ?: updatedAt)?.toDate()?.time ?: return "Offline"
+        val diffSec = ((nowMs - refMs) / 1000L).coerceAtLeast(0L)
+        return when {
+            diffSec < 60L -> "Last seen just now"
+            diffSec < 3600L -> "Last seen ${diffSec / 60L}m ago"
+            diffSec < 86_400L -> "Last seen ${diffSec / 3600L}h ago"
+            diffSec < 604_800L -> "Last seen ${diffSec / 86_400L}d ago"
+            else -> "Last seen recently"
+        }
+    }
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -130,6 +164,32 @@ data class FollowRecord(
 
 @Keep
 @IgnoreExtraProperties
+data class FollowRequest(
+    @DocumentId val id: String = "",
+    val fromUid: String = "",
+    val fromName: String = "",
+    val fromUsername: String = "",
+    val fromAvatarData: String? = null,
+    val toUid: String = "",
+    val toName: String = "",
+    val status: String = "PENDING", // PENDING, APPROVED, REJECTED
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CloseFriendRecord(
+    @DocumentId val id: String = "",
+    val friendUid: String = "",
+    val displayName: String = "",
+    val username: String = "",
+    val avatarData: String? = null,
+    val addedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
 data class SocialPost(
     @DocumentId val id: String = "",
     val authorId: String = "",
@@ -159,6 +219,12 @@ data class SocialPost(
     val shareCount: Long = 0L,
     val viewCount: Long = 0L,
     val edited: Boolean = false,
+    val musicTrackId: String? = null,
+    val musicTitle: String? = null,
+    val musicArtist: String? = null,
+    val musicStartSec: Int = 0,
+    val musicClipDurationSec: Int = 30,
+    val clientUploadId: String? = null,
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
 )
@@ -174,9 +240,18 @@ data class StoryItem(
     val videoUrl: String? = null,
     val mediaType: String = "PHOTO", // PHOTO, VIDEO
     val caption: String = "",
-    val audience: String = "PUBLIC", // PUBLIC, FRIENDS
+    val audience: String = "PUBLIC", // PUBLIC, FRIENDS, CLOSE_FRIENDS
+    val allowedViewerUids: List<String> = emptyList(),
     val viewerUids: List<String> = emptyList(),
+    val viewerNames: Map<String, String> = emptyMap(),
     val reactions: Map<String, String> = emptyMap(),
+    val reactionNames: Map<String, String> = emptyMap(),
+    val musicTrackId: String? = null,
+    val musicTitle: String? = null,
+    val musicArtist: String? = null,
+    val musicStartSec: Int = 0,
+    val musicClipDurationSec: Int = 15,
+    val clientUploadId: String? = null,
     val createdAt: Timestamp? = null,
     val expiresAt: Timestamp? = null
 )
@@ -400,6 +475,8 @@ data class PrivateChat(
     val lastMessageText: String = "",
     val lastMessageSenderId: String = "",
     val typingUid: String? = null,
+    val typingUpdatedAt: Timestamp? = null,
+    val deliveredByUids: List<String> = emptyList(),
     val readByUids: List<String> = emptyList(),
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
@@ -418,10 +495,12 @@ data class PrivateMessage(
     val fileUrl: String? = null,
     val fileName: String? = null,
     val fileSizeKb: Long = 0L,
-    val messageType: String = "TEXT", // TEXT, IMAGE, VIDEO, FILE, SHARED_POST, VOICE_NOTE
+    val messageType: String = "TEXT", // TEXT, IMAGE, VIDEO, FILE, SHARED_POST, VOICE_NOTE, STORY_REPLY
     val replyToId: String? = null,
     val replyToSnippet: String? = null,
     val reaction: String? = null,
+    val deliveredToUids: List<String> = emptyList(),
+    val seenByUids: List<String> = emptyList(),
     val edited: Boolean = false,
     val createdAt: Timestamp? = null
 )
@@ -597,6 +676,14 @@ data class AiChatMessage(
     val timestampMs: Long = System.currentTimeMillis()
 )
 
+data class AiConversationSummary(
+    val id: String,
+    val title: String,
+    val preview: String,
+    val messages: List<AiChatMessage> = emptyList(),
+    val updatedAt: Timestamp? = null
+)
+
 // AI Studio Enums
 enum class AiImageModel(val modelId: String, val displayName: String, val subtitle: String) {
     STUDIO_PRO("gemini-3-pro-image-preview", "Studio Pro", "gemini-3-pro-image-preview"),
@@ -653,6 +740,11 @@ data class UnifiedFeedItem(
     val commentCount: Long = 0L,
     val shareCount: Long = 0L,
     val viewCount: Long = 0L,
+    val musicTrackId: String? = null,
+    val musicTitle: String? = null,
+    val musicArtist: String? = null,
+    val musicStartSec: Int = 0,
+    val musicClipDurationSec: Int = 30,
     val createdAt: Timestamp? = null,
     val socialPost: SocialPost? = null,
     val communityPost: CommunityPost? = null
@@ -687,6 +779,11 @@ fun SocialPost.toUnified(): UnifiedFeedItem = UnifiedFeedItem(
     commentCount = commentCount,
     shareCount = shareCount,
     viewCount = viewCount,
+    musicTrackId = musicTrackId,
+    musicTitle = musicTitle,
+    musicArtist = musicArtist,
+    musicStartSec = musicStartSec,
+    musicClipDurationSec = musicClipDurationSec,
     createdAt = createdAt,
     socialPost = this
 )

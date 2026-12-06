@@ -38,12 +38,15 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Drafts
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.PostAdd
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
@@ -84,10 +87,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import com.example.core.BackgroundUploadKind
 import com.example.core.CameraCaptureHelper
 import com.example.core.CloudStorageUploader
 import com.example.core.CryptoUtils
 import com.example.core.MediaUtils
+import com.example.core.SelectedMusicClip
 import com.example.data.model.AiAspectRatio
 import com.example.data.model.AiImageModel
 import com.example.data.model.AiImageSize
@@ -103,6 +109,8 @@ import com.example.ui.components.CircleInlineVideoPlayer
 import com.example.ui.components.CircleMediaImage
 import com.example.ui.components.FileAttachmentCard
 import com.example.ui.components.GlassCard
+import com.example.ui.components.MusicPickerBottomSheet
+import com.example.ui.components.MusicStickerPill
 import com.example.ui.components.NativeVideoPlayerDialog
 import com.example.ui.components.formatDuration
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -148,11 +156,13 @@ fun CreateScreen(
     val aiChatMessages by viewModel.aiChatMessages.collectAsStateWithLifecycle()
     val aiChatLoading by viewModel.aiChatLoading.collectAsStateWithLifecycle()
     val aiChatError by viewModel.aiChatError.collectAsStateWithLifecycle()
+    val aiConversations by viewModel.aiConversationsState.collectAsStateWithLifecycle()
 
     var mode by remember(initialMode) { mutableIntStateOf(initialMode) }
     var aiStudioSubTab by remember { mutableIntStateOf(0) } // 0 = AI Assistant, 1 = AI Art Studio
     var aiChatInput by remember { mutableStateOf("") }
     var showDraftsDialog by remember { mutableStateOf(false) }
+    var showAiHistoryDialog by remember { mutableStateOf(false) }
 
     // Unified Audience / Destination: Social Feed (PUBLIC / FRIENDS / PRIVATE) OR Specific Community
     var publishToCommunity by remember { mutableStateOf(false) }
@@ -160,11 +170,12 @@ fun CreateScreen(
     var audience by remember { mutableStateOf("PUBLIC") }
     var commentsEnabled by remember { mutableStateOf(true) }
 
-    // Post / Photo / File fields (100% Cloud HTTPS URLs)
+    // Post / Photo / File fields (Instagram-style local staging; uploads in background on Share)
     var postCaption by remember { mutableStateOf("") }
     var postTagsText by remember { mutableStateOf("") }
     var postLocation by remember { mutableStateOf("") }
     var isAnnouncement by remember { mutableStateOf(false) }
+    var localPostPhotoUri by remember { mutableStateOf<Uri?>(null) }
     var pickedPhotoUrl by remember { mutableStateOf<String?>(null) }
     var pickedPhotoSizeKb by remember { mutableStateOf(0L) }
     var pickedFileUrl by remember { mutableStateOf<String?>(null) }
@@ -176,8 +187,9 @@ fun CreateScreen(
     var uploadErrorMessage by remember { mutableStateOf<String?>(null) }
     var retryUploadAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
-    // Video / Reel fields (100% Cloud HTTPS URLs)
+    // Video / Reel fields (local preview -> background WorkManager upload on Publish)
     var videoCaption by remember { mutableStateOf("") }
+    var localVideoUri by remember { mutableStateOf<Uri?>(null) }
     var videoStreamUrl by remember { mutableStateOf("") }
     var videoThumbUrl by remember { mutableStateOf<String?>(null) }
     var videoDurationSec by remember { mutableStateOf(0L) }
@@ -185,18 +197,24 @@ fun CreateScreen(
     var videoStatusInfo by remember { mutableStateOf<String?>(null) }
     var isShortVerticalVideo by remember { mutableStateOf(true) }
     var showFullscreenVideoPreview by remember { mutableStateOf(false) }
+    var videoMusicClip by remember { mutableStateOf<SelectedMusicClip?>(null) }
 
     // Poll fields
     var pollQuestion by remember { mutableStateOf("") }
     val pollOptions = remember { mutableStateListOf("", "") }
     var pollExpireHours by remember { mutableStateOf("24") }
 
-    // Story fields (100% Cloud HTTPS URLs)
+    // Story fields (local preview -> background WorkManager upload on Share)
     var storyCaption by remember { mutableStateOf("") }
     var storyAudience by remember { mutableStateOf("PUBLIC") }
+    var localStoryMediaUri by remember { mutableStateOf<Uri?>(null) }
+    var localStoryIsVideo by remember { mutableStateOf(false) }
+    var localStoryDurationSec by remember { mutableStateOf(0L) }
     var storyPhotoUrl by remember { mutableStateOf<String?>(null) }
     var storyVideoUrl by remember { mutableStateOf<String?>(null) }
     var storyVideoStatus by remember { mutableStateOf<String?>(null) }
+    var storyMusicClip by remember { mutableStateOf<SelectedMusicClip?>(null) }
+    var showMusicPickerForMode by remember { mutableStateOf<Int?>(null) }
 
     // AI Studio fields
     var aiPrompt by remember { mutableStateOf("") }
@@ -221,38 +239,21 @@ fun CreateScreen(
     var pendingCameraPhotoUri by remember { mutableStateOf<Uri?>(null) }
     var pendingCameraVideoUri by remember { mutableStateOf<Uri?>(null) }
 
+    // Instagram-style local preview: NEVER upload until user taps Share / Publish
     fun handlePickedPhotoUri(uri: Uri) {
-        scope.launch {
-            isProcessingMedia = true
-            uploadErrorMessage = null
-            retryUploadAction = null
-            uploadProgress = 0.08f
-            uploadStatusLabel = "Uploading photo to cloud..."
-            val folder = if (mode == 5) "stories/${viewModel.currentUserId}/photos"
-            else "social/${viewModel.currentUserId}/photos"
-            val result = CloudStorageUploader.uploadImageUri(
-                context = context,
-                uri = uri,
-                folderPath = folder,
-                onProgress = { uploadProgress = it }
-            )
-            isProcessingMedia = false
-            uploadStatusLabel = null
-            result.onSuccess { uploaded ->
-                if (mode == 5) {
-                    storyPhotoUrl = uploaded.downloadUrl
-                    storyVideoUrl = null
-                    storyVideoStatus = "Cloud photo ready (${uploaded.sizeKb} KB)"
-                } else {
-                    pickedPhotoUrl = uploaded.downloadUrl
-                    pickedPhotoSizeKb = uploaded.sizeKb
-                }
-            }.onFailure { err ->
-                val msg = err.localizedMessage ?: "Cloud photo upload failed."
-                uploadErrorMessage = msg
-                retryUploadAction = { handlePickedPhotoUri(uri) }
-                viewModel.showMessage(msg)
-            }
+        uploadErrorMessage = null
+        retryUploadAction = null
+        if (mode == 5) {
+            localStoryMediaUri = uri
+            localStoryIsVideo = false
+            localStoryDurationSec = 0L
+            storyPhotoUrl = null
+            storyVideoUrl = null
+            storyVideoStatus = "Photo selected · will upload in background when you share"
+        } else {
+            localPostPhotoUri = uri
+            pickedPhotoUrl = null
+            pickedPhotoSizeKb = 0L
         }
     }
 
@@ -261,46 +262,29 @@ fun CreateScreen(
             isProcessingMedia = true
             uploadErrorMessage = null
             retryUploadAction = null
-            uploadProgress = 0.05f
-            uploadStatusLabel = "Preparing video for cloud upload..."
+            uploadProgress = 0.25f
+            uploadStatusLabel = "Preparing local video preview..."
             val metaResult = MediaUtils.validateAndExtractVideoMeta(context, uri)
+            isProcessingMedia = false
+            uploadStatusLabel = null
             metaResult.onSuccess { meta ->
                 val persistedUri = Uri.parse(meta.uriString)
-                uploadStatusLabel = "Uploading video to cloud..."
-                val folder = if (mode == 5) "stories/${viewModel.currentUserId}/videos"
-                else "social/${viewModel.currentUserId}/videos"
-                val uploadResult = CloudStorageUploader.uploadVideoUri(
-                    context = context,
-                    sourceUri = persistedUri,
-                    folderPath = folder,
-                    durationSec = meta.durationSec,
-                    thumbnailBase64 = meta.thumbnailBase64,
-                    onProgress = { uploadProgress = it }
-                )
-                isProcessingMedia = false
-                uploadStatusLabel = null
-                uploadResult.onSuccess { cloud ->
-                    if (mode == 5) {
-                        storyPhotoUrl = cloud.thumbnailDownloadUrl ?: meta.thumbnailBase64
-                        storyVideoUrl = cloud.videoDownloadUrl
-                        storyVideoStatus = "Cloud video ready: ${formatDuration(cloud.durationSec)} · ${cloud.sizeKb} KB"
-                    } else {
-                        videoThumbUrl = cloud.thumbnailDownloadUrl ?: meta.thumbnailBase64
-                        videoDurationSec = cloud.durationSec
-                        videoSizeKb = cloud.sizeKb
-                        videoStreamUrl = cloud.videoDownloadUrl
-                        videoStatusInfo = "Cloud video ready for all devices: ${formatDuration(cloud.durationSec)} · ${cloud.sizeKb} KB"
-                    }
-                }.onFailure { err ->
-                    val msg = err.localizedMessage ?: "Cloud video upload failed."
-                    uploadErrorMessage = msg
-                    retryUploadAction = { handlePickedVideoUri(persistedUri) }
-                    if (mode == 5) storyVideoStatus = msg else videoStatusInfo = msg
-                    viewModel.showMessage(msg)
+                if (mode == 5) {
+                    localStoryMediaUri = persistedUri
+                    localStoryIsVideo = true
+                    localStoryDurationSec = meta.durationSec
+                    storyPhotoUrl = meta.thumbnailBase64
+                    storyVideoUrl = null
+                    storyVideoStatus = "Video ready (${formatDuration(meta.durationSec)}) · uploads in background on Share"
+                } else {
+                    localVideoUri = persistedUri
+                    videoThumbUrl = meta.thumbnailBase64
+                    videoDurationSec = meta.durationSec
+                    videoSizeKb = meta.sizeKb
+                    videoStreamUrl = ""
+                    videoStatusInfo = "Video ready (${formatDuration(meta.durationSec)} · ${meta.sizeKb} KB) · uploads in background on Publish"
                 }
             }.onFailure { err ->
-                isProcessingMedia = false
-                uploadStatusLabel = null
                 val msg = err.localizedMessage ?: "Invalid video file."
                 uploadErrorMessage = msg
                 if (mode == 5) storyVideoStatus = msg else videoStatusInfo = msg
@@ -416,6 +400,63 @@ fun CreateScreen(
             thumbnailBase64 = videoThumbUrl,
             caption = videoCaption,
             onDismiss = { showFullscreenVideoPreview = false }
+        )
+    }
+
+    val musicPickerTarget = showMusicPickerForMode
+    if (musicPickerTarget != null) {
+        MusicPickerBottomSheet(
+            initialSelection = if (musicPickerTarget == 5) storyMusicClip else videoMusicClip,
+            clipDurationSec = if (musicPickerTarget == 5) 15 else 20,
+            onSelect = { clip ->
+                if (musicPickerTarget == 5) storyMusicClip = clip else videoMusicClip = clip
+                showMusicPickerForMode = null
+            },
+            onDismiss = { showMusicPickerForMode = null }
+        )
+    }
+
+    if (showAiHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showAiHistoryDialog = false },
+            title = { Text("CIRCLE AI History (${aiConversations.size})") },
+            text = {
+                if (aiConversations.isEmpty()) {
+                    Text("No saved AI conversations yet. Start chatting and your threads will sync automatically.", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        aiConversations.take(12).forEach { convo ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    viewModel.loadAiConversation(convo)
+                                    showAiHistoryDialog = false
+                                }
+                            ) {
+                                Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(convo.title.ifBlank { "CIRCLE AI Chat" }, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${convo.messages.size} messages", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    IconButton(onClick = { viewModel.deleteAiConversation(convo.id) }) {
+                                        Icon(Icons.Default.Delete, contentDescription = "Delete conversation", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.startNewAiConversation()
+                    showAiHistoryDialog = false
+                }) { Text("New Chat") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAiHistoryDialog = false }) { Text("Close") }
+            }
         )
     }
 
@@ -636,7 +677,26 @@ fun CreateScreen(
                                 )
                             }
 
-                            if (!pickedPhotoUrl.isNullOrBlank()) {
+                            if (localPostPhotoUri != null) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    AsyncImage(
+                                        model = localPostPhotoUri,
+                                        contentDescription = "Selected photo preview",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxWidth().height(230.dp).clip(RoundedCornerShape(14.dp))
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("Preview ready · uploads in background on Publish", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                                        TextButton(onClick = { localPostPhotoUri = null }) {
+                                            Text("Remove")
+                                        }
+                                    }
+                                }
+                            } else if (!pickedPhotoUrl.isNullOrBlank()) {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     CircleMediaImage(
                                         source = pickedPhotoUrl,
@@ -755,6 +815,31 @@ fun CreateScreen(
                                 }
                                 Button(
                                     onClick = {
+                                        val stagedPhoto = localPostPhotoUri
+                                        if (stagedPhoto != null) {
+                                            viewModel.enqueueBackgroundUpload(
+                                                context = context,
+                                                sourceUri = stagedPhoto,
+                                                kind = if (publishToCommunity && activeMembership != null) BackgroundUploadKind.COMMUNITY_POST else BackgroundUploadKind.SOCIAL_POST,
+                                                mediaType = "PHOTO",
+                                                caption = postCaption,
+                                                audience = audience,
+                                                communityId = if (publishToCommunity) activeMembership?.communityId else null,
+                                                communityName = if (publishToCommunity) activeMembership?.communityName else null,
+                                                tags = parsedTags,
+                                                location = postLocation.ifBlank { null },
+                                                commentsEnabled = commentsEnabled,
+                                                onQueued = {
+                                                    postCaption = ""; postTagsText = ""; postLocation = ""
+                                                    localPostPhotoUri = null
+                                                    pickedPhotoUrl = null; pickedPhotoSizeKb = 0L
+                                                    pickedFileUrl = null; pickedFileName = null; pickedFileSizeKb = 0L
+                                                    isAnnouncement = false
+                                                    onPostPublished()
+                                                }
+                                            )
+                                            return@Button
+                                        }
                                         val finalSizeKb = if (pickedPhotoSizeKb > 0L) pickedPhotoSizeKb else pickedFileSizeKb
                                         if (publishToCommunity && activeMembership != null) {
                                             val postType = when {
@@ -811,7 +896,7 @@ fun CreateScreen(
                                         }
                                     },
                                     enabled = !isProcessingMedia &&
-                                        (postCaption.isNotBlank() || pickedPhotoUrl != null || pickedFileUrl != null) &&
+                                        (postCaption.isNotBlank() || localPostPhotoUri != null || pickedPhotoUrl != null || pickedFileUrl != null) &&
                                         (!publishToCommunity || activeMembership != null),
                                     modifier = Modifier.weight(1f).height(50.dp).testTag("publish_post_button")
                                 ) {
@@ -901,7 +986,26 @@ fun CreateScreen(
                             }
 
                             val hasValidCloudUrl = CloudStorageUploader.isCloudHttpUrl(videoStreamUrl)
-                            if (hasValidCloudUrl) {
+                            if (localVideoUri != null && !videoThumbUrl.isNullOrBlank()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    CircleMediaImage(
+                                        source = videoThumbUrl,
+                                        contentDescription = "Local video preview",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxWidth().height(210.dp).clip(RoundedCornerShape(14.dp))
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("Duration ${formatDuration(videoDurationSec)} · ${videoSizeKb} KB", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                                        TextButton(onClick = { localVideoUri = null; videoThumbUrl = null; videoDurationSec = 0L; videoSizeKb = 0L; videoStatusInfo = null }) {
+                                            Text("Remove")
+                                        }
+                                    }
+                                }
+                            } else if (hasValidCloudUrl) {
                                 CircleInlineVideoPlayer(
                                     videoUrl = videoStreamUrl,
                                     thumbnailBase64 = videoThumbUrl,
@@ -917,10 +1021,35 @@ fun CreateScreen(
                                 )
                             }
 
+                            // Royalty-Free Soundtrack Picker for Reels / Videos
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = { showMusicPickerForMode = 1 },
+                                    modifier = Modifier.testTag("pick_video_music_button")
+                                ) {
+                                    Icon(Icons.Default.MusicNote, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (videoMusicClip != null) "Change Music" else "Add Music")
+                                }
+                                if (videoMusicClip != null) {
+                                    MusicStickerPill(
+                                        title = videoMusicClip!!.track.title,
+                                        artist = videoMusicClip!!.track.artist,
+                                        isMuted = false,
+                                        onToggleMute = { showMusicPickerForMode = 1 },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+
                             OutlinedTextField(
                                 value = videoStreamUrl,
                                 onValueChange = { videoStreamUrl = it.take(1000) },
-                                label = { Text("Cloud HTTPS Video URL (auto-filled on upload)") },
+                                label = { Text("Optional Direct Cloud HTTPS Video URL") },
                                 placeholder = { Text("https://.../clip.mp4") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
@@ -958,8 +1087,31 @@ fun CreateScreen(
                             Button(
                                 onClick = {
                                     val tags = postTagsText.split(",", " ").map { it.trim().removePrefix("#") }.filter { it.isNotBlank() }
-                                    val cleanVideoUrl = CloudStorageUploader.sanitizeCloudUrlOrNull(videoStreamUrl)
                                     val vPostType = if (isShortVerticalVideo) "SHORT_VIDEO" else "VIDEO"
+                                    val stagedVideo = localVideoUri
+                                    if (stagedVideo != null) {
+                                        viewModel.enqueueBackgroundUpload(
+                                            context = context,
+                                            sourceUri = stagedVideo,
+                                            kind = if (publishToCommunity && activeMembership != null) BackgroundUploadKind.COMMUNITY_POST else BackgroundUploadKind.SOCIAL_POST,
+                                            mediaType = vPostType,
+                                            caption = videoCaption,
+                                            audience = audience,
+                                            communityId = if (publishToCommunity) activeMembership?.communityId else null,
+                                            communityName = if (publishToCommunity) activeMembership?.communityName else null,
+                                            tags = tags,
+                                            commentsEnabled = commentsEnabled,
+                                            music = videoMusicClip,
+                                            videoDurationSec = videoDurationSec,
+                                            onQueued = {
+                                                videoCaption = ""; localVideoUri = null; videoStreamUrl = ""; videoThumbUrl = null
+                                                videoDurationSec = 0L; videoSizeKb = 0L; videoStatusInfo = null; videoMusicClip = null
+                                                onPostPublished()
+                                            }
+                                        )
+                                        return@Button
+                                    }
+                                    val cleanVideoUrl = CloudStorageUploader.sanitizeCloudUrlOrNull(videoStreamUrl)
                                     if (publishToCommunity && activeMembership != null) {
                                         viewModel.publishPost(
                                             communityId = activeMembership.communityId,
@@ -973,7 +1125,7 @@ fun CreateScreen(
                                             tags = tags,
                                             commentsEnabled = commentsEnabled,
                                             onPublished = {
-                                                videoCaption = ""; videoStreamUrl = ""; videoThumbUrl = null; videoDurationSec = 0L; videoStatusInfo = null
+                                                videoCaption = ""; videoStreamUrl = ""; videoThumbUrl = null; videoDurationSec = 0L; videoStatusInfo = null; videoMusicClip = null
                                                 onPostPublished()
                                             }
                                         )
@@ -988,21 +1140,22 @@ fun CreateScreen(
                                             mediaSizeKb = videoSizeKb,
                                             tags = tags,
                                             commentsEnabled = commentsEnabled,
+                                            music = videoMusicClip,
                                             onPublished = {
-                                                videoCaption = ""; videoStreamUrl = ""; videoThumbUrl = null; videoDurationSec = 0L; videoStatusInfo = null
+                                                videoCaption = ""; videoStreamUrl = ""; videoThumbUrl = null; videoDurationSec = 0L; videoStatusInfo = null; videoMusicClip = null
                                                 onPostPublished()
                                             }
                                         )
                                     }
                                 },
-                                enabled = !isProcessingMedia && (hasValidCloudUrl || videoCaption.isNotBlank()) && (!publishToCommunity || activeMembership != null),
+                                enabled = !isProcessingMedia && (localVideoUri != null || hasValidCloudUrl || videoCaption.isNotBlank()) && (!publishToCommunity || activeMembership != null),
                                 modifier = Modifier.fillMaxWidth().height(52.dp).testTag("publish_video_button")
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text(
                                     if (publishToCommunity && activeMembership != null) "Publish Video to ${activeMembership.communityName}"
-                                    else "Publish Cloud Video",
+                                    else "Publish Video / Reel",
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1153,18 +1306,24 @@ fun CreateScreen(
                                         Column {
                                             Text("CIRCLE AI Assistant", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                                             Text(
-                                                "Captions, bios, post ideas, community prompts & Q&A.",
+                                                "Free on Spark · Captions, bios, ideas & Q&A",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
                                     }
-                                    if (aiChatMessages.isNotEmpty()) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        IconButton(
+                                            onClick = { showAiHistoryDialog = true },
+                                            modifier = Modifier.testTag("ai_assistant_history")
+                                        ) {
+                                            Icon(Icons.Default.History, contentDescription = "AI chat history")
+                                        }
                                         TextButton(
-                                            onClick = { viewModel.clearAiAssistantChat() },
+                                            onClick = { viewModel.startNewAiConversation() },
                                             modifier = Modifier.testTag("ai_assistant_clear")
                                         ) {
-                                            Text("Clear")
+                                            Text(if (aiChatMessages.isNotEmpty()) "New" else "Reset")
                                         }
                                     }
                                 }
@@ -1263,11 +1422,7 @@ fun CreateScreen(
                                 if (!aiChatError.isNullOrBlank()) {
                                     CircleErrorCard(
                                         message = aiChatError!!,
-                                        onRetry = {
-                                            viewModel.clearAiAssistantError()
-                                            val lastUser = aiChatMessages.lastOrNull { it.isUser }?.text
-                                            if (!lastUser.isNullOrBlank()) viewModel.sendAiAssistantPrompt(lastUser)
-                                        }
+                                        onRetry = { viewModel.retryLastAiAssistantPrompt() }
                                     )
                                 }
 
@@ -1626,7 +1781,10 @@ fun CreateScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 FilterChip(
                                     selected = storyAudience == "PUBLIC",
                                     onClick = { storyAudience = "PUBLIC" },
@@ -1637,7 +1795,14 @@ fun CreateScreen(
                                     selected = storyAudience == "FRIENDS",
                                     onClick = { storyAudience = "FRIENDS" },
                                     leadingIcon = { Icon(Icons.Default.People, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    label = { Text("Friends Only") }
+                                    label = { Text("Friends") }
+                                )
+                                FilterChip(
+                                    selected = storyAudience == "CLOSE_FRIENDS",
+                                    onClick = { storyAudience = "CLOSE_FRIENDS" },
+                                    leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    label = { Text("Close Friends") },
+                                    modifier = Modifier.testTag("story_audience_close_friends")
                                 )
                             }
 
@@ -1686,7 +1851,7 @@ fun CreateScreen(
                             }
 
                             if (isProcessingMedia) {
-                                UploadProgressCard(uploadStatusLabel ?: "Uploading story media...", uploadProgress)
+                                UploadProgressCard(uploadStatusLabel ?: "Preparing story preview...", uploadProgress)
                             } else if (!uploadErrorMessage.isNullOrBlank()) {
                                 UploadRetryCard(
                                     message = uploadErrorMessage!!,
@@ -1699,13 +1864,71 @@ fun CreateScreen(
                                 Text(storyVideoStatus!!, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
                             }
 
-                            if (!storyPhotoUrl.isNullOrBlank()) {
+                            if (localStoryMediaUri != null) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (!localStoryIsVideo) {
+                                        AsyncImage(
+                                            model = localStoryMediaUri,
+                                            contentDescription = "Story photo preview",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxWidth().height(230.dp).clip(RoundedCornerShape(14.dp))
+                                        )
+                                    } else if (!storyPhotoUrl.isNullOrBlank()) {
+                                        CircleMediaImage(
+                                            source = storyPhotoUrl,
+                                            contentDescription = "Story video preview",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxWidth().height(230.dp).clip(RoundedCornerShape(14.dp))
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            if (localStoryIsVideo) "Video story ready" else "Photo story ready",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.secondary
+                                        )
+                                        TextButton(onClick = {
+                                            localStoryMediaUri = null; localStoryIsVideo = false; localStoryDurationSec = 0L
+                                            storyPhotoUrl = null; storyVideoUrl = null; storyVideoStatus = null
+                                        }) { Text("Remove") }
+                                    }
+                                }
+                            } else if (!storyPhotoUrl.isNullOrBlank()) {
                                 CircleMediaImage(
                                     source = storyPhotoUrl,
                                     contentDescription = "Story preview",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(14.dp))
                                 )
+                            }
+
+                            // Music Picker for Story
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = { showMusicPickerForMode = 5 },
+                                    modifier = Modifier.testTag("pick_story_music_button")
+                                ) {
+                                    Icon(Icons.Default.MusicNote, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (storyMusicClip != null) "Change Music" else "Add Music")
+                                }
+                                if (storyMusicClip != null) {
+                                    MusicStickerPill(
+                                        title = storyMusicClip!!.track.title,
+                                        artist = storyMusicClip!!.track.artist,
+                                        isMuted = false,
+                                        onToggleMute = { showMusicPickerForMode = 5 },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
 
                             OutlinedTextField(
@@ -1720,6 +1943,26 @@ fun CreateScreen(
 
                             Button(
                                 onClick = {
+                                    val stagedStory = localStoryMediaUri
+                                    if (stagedStory != null) {
+                                        viewModel.enqueueBackgroundUpload(
+                                            context = context,
+                                            sourceUri = stagedStory,
+                                            kind = BackgroundUploadKind.STORY,
+                                            mediaType = if (localStoryIsVideo) "VIDEO" else "PHOTO",
+                                            caption = storyCaption,
+                                            audience = storyAudience,
+                                            music = storyMusicClip,
+                                            videoDurationSec = localStoryDurationSec,
+                                            onQueued = {
+                                                storyCaption = ""
+                                                localStoryMediaUri = null; localStoryIsVideo = false; localStoryDurationSec = 0L
+                                                storyPhotoUrl = null; storyVideoUrl = null; storyVideoStatus = null; storyMusicClip = null
+                                                onPostPublished()
+                                            }
+                                        )
+                                        return@Button
+                                    }
                                     val isVideoStory = !storyVideoUrl.isNullOrBlank()
                                     viewModel.createStory(
                                         mediaData = storyPhotoUrl,
@@ -1727,16 +1970,18 @@ fun CreateScreen(
                                         mediaType = if (isVideoStory) "VIDEO" else "PHOTO",
                                         caption = storyCaption,
                                         audience = storyAudience,
+                                        music = storyMusicClip,
                                         onDone = {
                                             storyCaption = ""
                                             storyPhotoUrl = null
                                             storyVideoUrl = null
                                             storyVideoStatus = null
+                                            storyMusicClip = null
                                             onPostPublished()
                                         }
                                     )
                                 },
-                                enabled = !isProcessingMedia && (storyCaption.isNotBlank() || storyPhotoUrl != null || !storyVideoUrl.isNullOrBlank()),
+                                enabled = !isProcessingMedia && (storyCaption.isNotBlank() || localStoryMediaUri != null || storyPhotoUrl != null || !storyVideoUrl.isNullOrBlank()),
                                 modifier = Modifier.fillMaxWidth().height(52.dp).testTag("publish_story_button")
                             ) {
                                 Icon(Icons.Default.AutoStories, contentDescription = null, modifier = Modifier.size(18.dp))

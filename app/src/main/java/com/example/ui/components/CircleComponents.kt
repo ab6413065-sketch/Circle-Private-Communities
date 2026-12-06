@@ -377,14 +377,15 @@ fun UserProfilePreviewDialog(
                     size = 52.dp,
                     hasActiveStory = hasActiveStory,
                     hasUnseenStory = hasUnseenStory,
-                    online = profile.online,
+                    online = profile.isEffectivelyOnline(),
                     profileFrame = profile.profileFrame,
                     onClick = if (hasActiveStory && onViewStory != null) onViewStory else null
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(profile.displayName, style = MaterialTheme.typography.titleLarge)
+                    val presence = profile.presenceSubtitle()
                     Text(
-                        text = "@${profile.username}",
+                        text = if (presence.isNotBlank()) "@${profile.username} · $presence" else "@${profile.username}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

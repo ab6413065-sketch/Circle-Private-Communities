@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Flag
@@ -219,6 +220,7 @@ fun MessagesScreen(
                     viewModel.openPrivateChatWith(story.authorId, story.authorName) { chatId -> onOpenChat(chatId) }
                 }
             },
+            onReplyInline = { story, text -> viewModel.replyToStoryInline(story, text) },
             onDelete = { story -> viewModel.deleteStory(story.id) },
             onDismiss = { viewingStoryAuthorId = null }
         )
@@ -385,7 +387,7 @@ fun MessagesScreen(
                                                 modifier = Modifier.fillMaxWidth().clickable { previewPerson = person }
                                             ) {
                                                 Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                    UserAvatar(person.displayName, person.avatarData, size = 38.dp, online = person.online)
+                                                    UserAvatar(person.displayName, person.avatarData, size = 38.dp, online = person.isEffectivelyOnline())
                                                     Spacer(Modifier.width(10.dp))
                                                     Column(modifier = Modifier.weight(1f)) {
                                                         Text(person.displayName, style = MaterialTheme.typography.titleSmall)
@@ -782,7 +784,7 @@ fun MessagesScreen(
                                             .padding(horizontal = 16.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        UserAvatar(title, otherProfile?.avatarData, size = 48.dp, online = otherProfile?.online == true)
+                                        UserAvatar(title, otherProfile?.avatarData, size = 48.dp, online = otherProfile?.isEffectivelyOnline() == true)
                                         Spacer(Modifier.width(12.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -817,7 +819,7 @@ fun MessagesScreen(
                                     chat = chat,
                                     currentUserId = viewModel.currentUserId,
                                     avatarData = otherProfile?.avatarData ?: otherStoryGroup?.authorAvatarData,
-                                    isOnline = otherProfile?.online == true,
+                                    isOnline = otherProfile?.isEffectivelyOnline() == true,
                                     isArchived = isArchived,
                                     storyGroup = otherStoryGroup,
                                     onStoryClick = if (otherStoryGroup != null && otherStoryGroup.stories.isNotEmpty()) {
@@ -1209,13 +1211,20 @@ fun PrivateChatDetailScreen(
     val messagesState by viewModel.activePrivateMessagesState.collectAsStateWithLifecycle()
     val discoverableState by viewModel.discoverableProfilesState.collectAsStateWithLifecycle()
 
-    LaunchedEffect(chatId) { viewModel.selectPrivateChat(chatId) }
+    LaunchedEffect(chatId) {
+        viewModel.selectPrivateChat(chatId)
+        viewModel.markChatDelivered(chatId)
+    }
 
     val activeChat = ((chatsState as? UiState.Success)?.data ?: emptyList()).firstOrNull { it.id == chatId }
     val otherUid = activeChat?.participantUids?.firstOrNull { it != viewModel.currentUserId } ?: ""
-    val otherProfile = remember(discoverableState, otherUid) {
+    val cachedOtherProfile = remember(discoverableState, otherUid) {
         ((discoverableState as? UiState.Success)?.data ?: emptyList()).firstOrNull { it.userId == otherUid }
     }
+    val liveOtherProfile by remember(otherUid) {
+        viewModel.observePublicProfile(otherUid)
+    }.collectAsStateWithLifecycle(initialValue = cachedOtherProfile)
+    val otherProfile = liveOtherProfile ?: cachedOtherProfile
     val headerTitle = when {
         activeChat == null -> "Chat"
         activeChat.isGroup -> activeChat.groupName ?: "Group Chat"
@@ -1569,11 +1578,13 @@ fun PrivateChatDetailScreen(
                 IconButton(onClick = onBack, modifier = Modifier.testTag("private_chat_back")) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
+                val isOtherLiveOnline = otherProfile?.isEffectivelyOnline() == true
+                val presenceText = otherProfile?.presenceSubtitle().orEmpty()
                 UserAvatar(
                     displayName = headerTitle,
                     avatarData = otherProfile?.avatarData,
                     size = 40.dp,
-                    online = otherProfile?.online == true
+                    online = isOtherLiveOnline
                 )
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -1588,11 +1599,11 @@ fun PrivateChatDetailScreen(
                         text = when {
                             otherTyping -> "typing..."
                             activeChat?.isGroup == true -> "${activeChat.participantUids.size} participants"
-                            otherProfile?.online == true -> "online"
+                            presenceText.isNotBlank() -> presenceText
                             else -> "Private Conversation"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (otherTyping || otherProfile?.online == true) EmeraldSuccess else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (otherTyping || isOtherLiveOnline) EmeraldSuccess else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 if (activeChat?.isGroup != true && otherUid.isNotBlank()) {
@@ -1814,10 +1825,21 @@ fun PrivateChatDetailScreen(
                                                 modifier = Modifier.size(15.dp).clickable { replyTarget = msg }
                                             )
                                             if (isMine) {
+                                                val seenByOther = activeChat?.readByUids?.any { it != viewModel.currentUserId } == true
+                                                val deliveredToOther = seenByOther ||
+                                                    activeChat?.deliveredByUids?.any { it != viewModel.currentUserId } == true
                                                 Icon(
-                                                    Icons.Default.DoneAll,
-                                                    contentDescription = "Read receipt",
-                                                    tint = if ((activeChat?.readByUids?.size ?: 0) >= 2) Color(0xFF81D4FA) else fg.copy(alpha = 0.6f),
+                                                    imageVector = if (deliveredToOther) Icons.Default.DoneAll else Icons.Default.Done,
+                                                    contentDescription = when {
+                                                        seenByOther -> "Seen"
+                                                        deliveredToOther -> "Delivered"
+                                                        else -> "Sent"
+                                                    },
+                                                    tint = when {
+                                                        seenByOther -> Color(0xFF38BDF8)
+                                                        deliveredToOther -> fg.copy(alpha = 0.72f)
+                                                        else -> fg.copy(alpha = 0.55f)
+                                                    },
                                                     modifier = Modifier.size(15.dp)
                                                 )
                                                 if (msg.text.isNotBlank()) {

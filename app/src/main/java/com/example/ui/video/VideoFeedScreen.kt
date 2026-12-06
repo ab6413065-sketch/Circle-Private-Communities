@@ -69,6 +69,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.CircleMusicPlayer
 import com.example.core.MediaUtils
 import com.example.data.model.PublicProfile
 import com.example.data.model.SocialPost
@@ -77,6 +78,7 @@ import com.example.data.model.toUnified
 import com.example.ui.components.CircleEmptyState
 import com.example.ui.components.CircleMediaImage
 import com.example.ui.components.DoubleTapHeartOverlay
+import com.example.ui.components.MusicStickerPill
 import com.example.ui.components.ReportContentDialog
 import com.example.ui.components.UnifiedCommentsBottomSheet
 import com.example.ui.components.UserAvatar
@@ -232,6 +234,10 @@ fun VideoFeedScreen(
 
     val pagerState = rememberPagerState(pageCount = { videos.size })
 
+    DisposableEffect(Unit) {
+        onDispose { CircleMusicPlayer.stop() }
+    }
+
     Box(modifier = Modifier.fillMaxSize().background(Color.Black).testTag("video_feed_pager")) {
         VerticalPager(
             state = pagerState,
@@ -287,6 +293,25 @@ fun VideoFeedScreen(
 
             LaunchedEffect(isMuted) {
                 runCatching { mediaPlayerRef?.setVolume(if (isMuted) 0f else 1f, if (isMuted) 0f else 1f) }
+                CircleMusicPlayer.setMuted(isMuted)
+            }
+
+            LaunchedEffect(isActivePage, isPaused, isMuted, video.id, video.musicTrackId, video.musicStartSec) {
+                if (isActivePage) {
+                    val trackId = video.musicTrackId
+                    if (!trackId.isNullOrBlank() && !isPaused && !isMuted) {
+                        CircleMusicPlayer.playClip(
+                            context = context,
+                            trackId = trackId,
+                            startSec = video.musicStartSec,
+                            clipDurationSec = video.musicClipDurationSec.coerceAtLeast(15)
+                        )
+                    } else if (!trackId.isNullOrBlank()) {
+                        CircleMusicPlayer.pause()
+                    } else {
+                        CircleMusicPlayer.stop()
+                    }
+                }
             }
 
             Box(
@@ -527,6 +552,14 @@ fun VideoFeedScreen(
                                 Text("#$tag", color = ChampagneGoldBright, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
                             }
                         }
+                    }
+                    if (!video.musicTitle.isNullOrBlank()) {
+                        MusicStickerPill(
+                            title = video.musicTitle,
+                            artist = video.musicArtist ?: "CIRCLE Sound",
+                            isMuted = isMuted || isPaused || !isActivePage,
+                            onToggleMute = { isMuted = !isMuted }
+                        )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {

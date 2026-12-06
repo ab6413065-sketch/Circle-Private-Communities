@@ -159,7 +159,8 @@ service cloud.firestore {
         (!('isGroup' in existing) || incoming.isGroup == existing.isGroup) &&
         (!('createdAt' in existing) || incoming.createdAt == existing.createdAt) &&
         incoming.diff(existing).affectedKeys().hasOnly([
-          'lastMessageText', 'lastMessageSenderId', 'typingUid', 'readByUids',
+          'lastMessageText', 'lastMessageSenderId', 'typingUid', 'typingUpdatedAt',
+          'readByUids', 'deliveredByUids',
           'isRequest', 'acceptedByUids', 'groupName', 'participantNames', 'updatedAt'
         ]) &&
         (!('lastMessageText' in incoming) || incoming.lastMessageText == null || (incoming.lastMessageText is string && incoming.lastMessageText.size() <= 300)) &&
@@ -169,7 +170,7 @@ service cloud.firestore {
     function isValidPrivateMessageCreate(data) {
       return data.senderId == request.auth.uid &&
         (!('text' in data) || (data.text is string && data.text.size() <= 2500)) &&
-        (!('messageType' in data) || data.messageType in ['TEXT', 'IMAGE', 'VIDEO', 'FILE', 'SHARED_POST', 'VOICE_NOTE']);
+        (!('messageType' in data) || data.messageType in ['TEXT', 'IMAGE', 'VIDEO', 'FILE', 'SHARED_POST', 'VOICE_NOTE', 'STORY_REPLY']);
     }
 
     function validAccessKeyJoin(communityId, keyHash) {
@@ -291,7 +292,10 @@ service cloud.firestore {
 
       match /following/{targetUid} {
         allow read: if isSignedIn();
-        allow write: if isSelf(userId) && isActiveUser();
+        allow create, update, delete: if isActiveUser() && (
+          isSelf(userId) ||
+          (isSelf(targetUid) && exists(/databases/$(database)/documents/followRequests/$(userId + '_' + targetUid)))
+        );
       }
 
       match /followers/{followerUid} {
@@ -320,6 +324,14 @@ service cloud.firestore {
       }
 
       match /restrictedUsers/{restrictedUid} {
+        allow read, write: if isSelf(userId);
+      }
+
+      match /closeFriends/{friendUid} {
+        allow read, write: if isSelf(userId);
+      }
+
+      match /aiConversations/{conversationId} {
         allow read, write: if isSelf(userId);
       }
 
@@ -387,6 +399,36 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
+    // FOLLOW REQUESTS (PRIVATE ACCOUNT APPROVALS)
+    // -------------------------------------------------------------------------
+    match /followRequests/{requestId} {
+      allow get: if isSignedIn() && (
+        isSuperAdmin() ||
+        (resource != null && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid)) ||
+        (resource == null && isDeterministicPairIdForUser(requestId))
+      );
+      allow list: if isSignedIn() && (
+        resource.data.fromUid == request.auth.uid ||
+        resource.data.toUid == request.auth.uid ||
+        isSuperAdmin()
+      );
+      allow create: if isSignedIn() && isActiveUser() &&
+        request.resource.data.fromUid == request.auth.uid &&
+        request.resource.data.toUid is string &&
+        request.resource.data.toUid != request.auth.uid &&
+        request.resource.data.status == 'PENDING';
+      allow update: if isSignedIn() && isActiveUser() && (
+        (resource.data.toUid == request.auth.uid && request.resource.data.status in ['APPROVED', 'REJECTED']) ||
+        (resource.data.fromUid == request.auth.uid && request.resource.data.status == 'CANCELLED')
+      );
+      allow delete: if isSignedIn() && (
+        resource.data.fromUid == request.auth.uid ||
+        resource.data.toUid == request.auth.uid ||
+        isSuperAdmin()
+      );
+    }
+
+    // -------------------------------------------------------------------------
     // SOCIAL FEED POSTS, SHORT VIDEOS & POLLS
     // -------------------------------------------------------------------------
     match /socialPosts/{postId} {
@@ -440,29 +482,37 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // 24-HOUR STORIES
+    // 24-HOUR STORIES (PUBLIC, FRIENDS & CLOSE FRIENDS)
     // -------------------------------------------------------------------------
     match /stories/{storyId} {
       allow get: if isSignedIn() && resource != null && (
         isSuperAdmin() ||
         resource.data.authorId == request.auth.uid ||
         resource.data.audience == 'PUBLIC' ||
-        (resource.data.audience == 'FRIENDS' && isFriendOf(resource.data.authorId))
+        (resource.data.audience == 'FRIENDS' && isFriendOf(resource.data.authorId)) ||
+        (resource.data.audience == 'CLOSE_FRIENDS' &&
+          resource.data.allowedViewerUids is list &&
+          request.auth.uid in resource.data.allowedViewerUids)
       );
       allow list: if isSignedIn() && (
         isSuperAdmin() ||
         resource.data.authorId == request.auth.uid ||
         resource.data.audience == 'PUBLIC' ||
-        (resource.data.audience == 'FRIENDS' && isFriendOf(resource.data.authorId))
+        (resource.data.audience == 'FRIENDS' && isFriendOf(resource.data.authorId)) ||
+        (resource.data.audience == 'CLOSE_FRIENDS' &&
+          resource.data.allowedViewerUids is list &&
+          request.auth.uid in resource.data.allowedViewerUids)
       );
 
       allow create: if isSignedIn() && isActiveUser() &&
         request.resource.data.authorId == request.auth.uid &&
-        request.resource.data.audience in ['PUBLIC', 'FRIENDS'];
+        request.resource.data.audience in ['PUBLIC', 'FRIENDS', 'CLOSE_FRIENDS'];
 
       allow update: if isSignedIn() && isActiveUser() && (
         resource.data.authorId == request.auth.uid ||
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewerUids', 'reactions'])
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'viewerUids', 'viewerNames', 'reactions', 'reactionNames'
+        ])
       );
 
       allow delete: if isSuperAdmin() || (isSignedIn() && resource.data.authorId == request.auth.uid);

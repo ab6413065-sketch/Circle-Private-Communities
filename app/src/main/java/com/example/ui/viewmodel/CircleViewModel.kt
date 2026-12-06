@@ -1,6 +1,7 @@
 package com.example.ui.viewmodel
 
 import android.content.Context
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -12,16 +13,23 @@ import com.example.core.AppUpdateDownloadState
 import com.example.core.AppUpdateInfo
 import com.example.core.AppUpdateManager
 import com.example.core.AppUpdateState
+import com.example.core.BackgroundNotificationWorker
+import com.example.core.BackgroundUploadKind
+import com.example.core.BackgroundUploadManager
 import com.example.core.CircleNotificationManager
 import com.example.core.CloudStorageUploader
 import com.example.core.MediaUtils
+import com.example.core.PresenceManager
+import com.example.core.SelectedMusicClip
 import com.example.data.model.AdminAccessLevel
 import com.example.data.model.AiAspectRatio
 import com.example.data.model.AiChatMessage
+import com.example.data.model.AiConversationSummary
 import com.example.data.model.AiImageModel
 import com.example.data.model.AiImageSize
 import com.example.data.model.AppSettings
 import com.example.data.model.BlockedUser
+import com.example.data.model.CloseFriendRecord
 import com.example.data.model.Community
 import com.example.data.model.CommunityJoinRequest
 import com.example.data.model.CommunityMember
@@ -29,6 +37,7 @@ import com.example.data.model.CommunityMessage
 import com.example.data.model.CommunityPost
 import com.example.data.model.CommunitySecret
 import com.example.data.model.FollowRecord
+import com.example.data.model.FollowRequest
 import com.example.data.model.FriendRecord
 import com.example.data.model.FriendRequest
 import com.example.data.model.GlobalAnnouncement
@@ -167,13 +176,27 @@ class CircleViewModel(
     private val _aiChatMessages = MutableStateFlow<List<AiChatMessage>>(emptyList())
     val aiChatMessages: StateFlow<List<AiChatMessage>> = _aiChatMessages.asStateFlow()
 
+    private val _activeAiConversationId = MutableStateFlow("ai_${UUID.randomUUID().toString().take(12)}")
+    val activeAiConversationId: StateFlow<String> = _activeAiConversationId.asStateFlow()
+
     private val _aiChatLoading = MutableStateFlow(false)
     val aiChatLoading: StateFlow<Boolean> = _aiChatLoading.asStateFlow()
 
     private val _aiChatError = MutableStateFlow<String?>(null)
     val aiChatError: StateFlow<String?> = _aiChatError.asStateFlow()
 
+    private var lastAiPrompt: String? = null
     private var aiChatJob: Job? = null
+    private var typingClearJob: Job? = null
+
+    private val _pendingDeepLinkStoryAuthorId = MutableStateFlow<String?>(null)
+    val pendingDeepLinkStoryAuthorId: StateFlow<String?> = _pendingDeepLinkStoryAuthorId.asStateFlow()
+
+    private val _pendingDeepLinkPostId = MutableStateFlow<String?>(null)
+    val pendingDeepLinkPostId: StateFlow<String?> = _pendingDeepLinkPostId.asStateFlow()
+
+    fun setDeepLinkStoryAuthor(authorId: String?) { _pendingDeepLinkStoryAuthorId.value = authorId }
+    fun setDeepLinkPostId(postId: String?) { _pendingDeepLinkPostId.value = postId }
 
     // Strict Privacy-First Friend Search (ZERO initial suggestions when blank)
     private val _friendSearchQuery = MutableStateFlow("")
@@ -261,6 +284,37 @@ class CircleViewModel(
     val followersState: StateFlow<UiState<List<FollowRecord>>> =
         socialRepo.observeFollowers(currentUserId).toUiStateFlow("followers")
 
+    val closeFriendsState: StateFlow<List<CloseFriendRecord>> =
+        socialRepo.observeCloseFriends(currentUserId)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val incomingFollowRequestsState: StateFlow<List<FollowRequest>> =
+        socialRepo.observeIncomingFollowRequests(currentUserId)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val outgoingFollowRequestsState: StateFlow<List<FollowRequest>> =
+        socialRepo.observeOutgoingFollowRequests(currentUserId)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val aiConversationsState: StateFlow<List<AiConversationSummary>> =
+        aiAssistantRepo.observeConversations(currentUserId)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val blockedUidSetState: StateFlow<Set<String>> =
+        blockedUsersState.map { st ->
+            ((st as? UiState.Success)?.data ?: emptyList())
+                .map { it.blockedUid.ifBlank { it.id } }
+                .filter { it.isNotBlank() }
+                .toSet()
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptySet())
+
+    fun observePublicProfile(targetUid: String): Flow<PublicProfile?> =
+        userRepo.observePublicProfile(targetUid)
+
     // Social Posts & Stories Streams
     val publicSocialPostsState: StateFlow<List<SocialPost>> =
         socialRepo.observePublicSocialPosts()
@@ -300,12 +354,13 @@ class CircleViewModel(
             socialRepo.observeMyStories(currentUserId).catch { unwrapAndRethrowIfPureCancel(it, "myStories"); emit(emptyList()) },
             friendsAndFollowingStoriesFlow,
             socialRepo.observePublicStories().catch { unwrapAndRethrowIfPureCancel(it, "publicStories"); emit(emptyList()) },
-            _locallyViewedStoryIds
-        ) { mine, friendsStories, pub, localViewedIds ->
+            _locallyViewedStoryIds,
+            blockedUidSetState
+        ) { mine, friendsStories, pub, localViewedIds, blockedUids ->
             val nowSec = System.currentTimeMillis() / 1000L
             (mine + friendsStories + pub)
                 .distinctBy { it.id }
-                .filter { it.isActiveAt(nowSec) }
+                .filter { it.isActiveAt(nowSec) && !blockedUids.contains(it.authorId) }
                 .map { story ->
                     if (localViewedIds.contains(story.id) && !story.viewerUids.contains(currentUserId)) {
                         story.copy(viewerUids = (story.viewerUids + currentUserId).distinct())
@@ -371,21 +426,22 @@ class CircleViewModel(
             .map { groups -> groups.associateBy { it.authorId } }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyMap())
 
-    // Unified Home Feed (SocialPosts + Friends SocialPosts + CommunityPosts)
+    // Unified Home Feed (SocialPosts + Friends SocialPosts + CommunityPosts, filtered by hidden & blocked)
     val unifiedFeedState: StateFlow<List<UnifiedFeedItem>> =
         combine(
-            publicSocialPostsState,
-            mySocialPostsState,
-            _friendsSocialPosts,
+            combine(publicSocialPostsState, mySocialPostsState, _friendsSocialPosts) { pub, mine, fr ->
+                (pub + mine + fr).distinctBy { it.id }
+            },
             _homeFeedState,
-            hiddenPostIdsState
-        ) { pubSocial, mySocial, friendSocial, commState, hiddenIds ->
+            hiddenPostIdsState,
+            blockedUidSetState
+        ) { allSocial, commState, hiddenIds, blockedUids ->
             val commPosts = (commState as? UiState.Success)?.data ?: emptyList()
-            val allSocial = (pubSocial + mySocial + friendSocial).distinctBy { it.id }
             val merged = allSocial.map { it.toUnified() } + commPosts.map { it.toUnified() }
             merged
                 .filterNot { item ->
-                    hiddenIds.contains(item.id) ||
+                    blockedUids.contains(item.authorId) ||
+                        hiddenIds.contains(item.id) ||
                         hiddenIds.contains(item.socialPost?.id ?: "") ||
                         hiddenIds.contains(item.communityPost?.id ?: "")
                 }
@@ -396,13 +452,13 @@ class CircleViewModel(
         }.flowOn(Dispatchers.Default)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
-    // Dedicated Vertical Short-Video Feed
+    // Dedicated Vertical Short-Video Feed (filtered by hidden & blocked)
     val videoFeedState: StateFlow<List<SocialPost>> =
-        combine(publicSocialPostsState, mySocialPostsState, _friendsSocialPosts, hiddenPostIdsState) { pub, mine, fr, hidden ->
+        combine(publicSocialPostsState, mySocialPostsState, _friendsSocialPosts, hiddenPostIdsState, blockedUidSetState) { pub, mine, fr, hidden, blockedUids ->
             (pub + mine + fr)
                 .distinctBy { it.id }
                 .filter { it.postType == "SHORT_VIDEO" || it.postType == "VIDEO" }
-                .filterNot { hidden.contains(it.id) || hidden.contains("social_${it.id}") }
+                .filterNot { blockedUids.contains(it.authorId) || hidden.contains(it.id) || hidden.contains("social_${it.id}") }
                 .sortedByDescending { it.createdAt?.seconds ?: 0L }
         }.flowOn(Dispatchers.Default)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
@@ -718,10 +774,22 @@ class CircleViewModel(
             runCatching {
                 FirebaseMessaging.getInstance().subscribeToTopic("circle_announcements").await()
             }
-            val currentPref = (userProfileState.value as? UiState.Success)?.data?.pushEnabled ?: true
+            val profile = (userProfileState.value as? UiState.Success)?.data
+            val currentPref = profile?.pushEnabled ?: true
+            val effectiveEnabled = currentPref && osPermitted
+            CircleNotificationManager.setLocalPushEnabled(appContext, effectiveEnabled)
+            if (effectiveEnabled) {
+                BackgroundNotificationWorker.schedule(appContext)
+            } else {
+                BackgroundNotificationWorker.cancel(appContext)
+            }
+            PresenceManager.onUserSignedIn(
+                showOnlineStatus = profile?.showOnlineStatus ?: true,
+                showLastSeen = profile?.showLastSeen ?: true
+            )
             userRepo.syncPushSettings(
                 fcmToken = token,
-                pushEnabled = currentPref && osPermitted
+                pushEnabled = effectiveEnabled
             )
         }
     }
@@ -730,6 +798,9 @@ class CircleViewModel(
         val appContext = context.applicationContext
         viewModelScope.launch {
             val token = CircleNotificationManager.getCachedFcmToken(appContext)
+            CircleNotificationManager.setLocalPushEnabled(appContext, enabled)
+            if (enabled) BackgroundNotificationWorker.schedule(appContext)
+            else BackgroundNotificationWorker.cancel(appContext)
             userRepo.syncPushSettings(fcmToken = token, pushEnabled = enabled)
                 .onSuccess {
                     runCatching {
@@ -808,7 +879,10 @@ class CircleViewModel(
             _friendSearchResults.value = UiState.Loading
             delay(220L)
             userRepo.searchPublicProfiles(query, currentUserId)
-                .onSuccess { list -> _friendSearchResults.value = UiState.Success(list) }
+                .onSuccess { list ->
+                    val blocked = blockedUidSetState.value
+                    _friendSearchResults.value = UiState.Success(list.filter { it.userId !in blocked })
+                }
                 .onFailure { err ->
                     _friendSearchResults.value = UiState.Error(err.localizedMessage ?: "Search failed.")
                 }
@@ -842,6 +916,7 @@ class CircleViewModel(
         pollOptions: List<String> = emptyList(),
         pollExpiresInHours: Int? = null,
         sharedFromAuthor: String? = null,
+        music: SelectedMusicClip? = null,
         onPublished: () -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -862,7 +937,12 @@ class CircleViewModel(
                 pollQuestion = pollQuestion,
                 pollOptions = pollOptions,
                 pollExpiresInHours = pollExpiresInHours,
-                sharedFromAuthor = sharedFromAuthor
+                sharedFromAuthor = sharedFromAuthor,
+                musicTrackId = music?.track?.id,
+                musicTitle = music?.track?.title,
+                musicArtist = music?.track?.artist,
+                musicStartSec = music?.startSec ?: 0,
+                musicClipDurationSec = music?.clipDurationSec ?: 15
             ).onSuccess {
                 showMessage(
                     when (postType) {
@@ -1035,17 +1115,91 @@ class CircleViewModel(
         }
     }
 
-    // Stories
+    // Stories & Background Media Upload Enqueue
+    fun enqueueBackgroundUpload(
+        context: Context,
+        sourceUri: Uri,
+        kind: BackgroundUploadKind,
+        mediaType: String,
+        caption: String,
+        audience: String,
+        communityId: String? = null,
+        communityName: String? = null,
+        tags: List<String> = emptyList(),
+        location: String? = null,
+        commentsEnabled: Boolean = true,
+        music: SelectedMusicClip? = null,
+        videoDurationSec: Long = 0L,
+        onQueued: () -> Unit = {}
+    ) {
+        val me = currentProfileOrFallback()
+        val closeUids = if (audience == "CLOSE_FRIENDS") {
+            closeFriendsState.value.map { it.friendUid.ifBlank { it.id } }.filter { it.isNotBlank() }
+        } else {
+            emptyList()
+        }
+        viewModelScope.launch {
+            BackgroundUploadManager.stageAndEnqueue(
+                context = context,
+                sourceUri = sourceUri,
+                kind = kind,
+                mediaType = mediaType,
+                authorId = currentUserId,
+                authorName = me.displayName,
+                authorUsername = me.username,
+                authorAvatarData = me.avatarData,
+                caption = caption,
+                audience = audience,
+                communityId = communityId,
+                communityName = communityName,
+                tags = tags,
+                location = location,
+                commentsEnabled = commentsEnabled,
+                musicTrackId = music?.track?.id,
+                musicTitle = music?.track?.title,
+                musicArtist = music?.track?.artist,
+                musicStartSec = music?.startSec ?: 0,
+                musicClipDurationSec = music?.clipDurationSec ?: 15,
+                allowedViewerUids = closeUids,
+                videoDurationSec = videoDurationSec
+            ).onSuccess {
+                showMessage("Uploading in background — keep browsing CIRCLE!")
+                onQueued()
+            }.onFailure { err ->
+                showMessage(err.localizedMessage ?: "Could not prepare media for upload.")
+            }
+        }
+    }
+
     fun createStory(
         mediaData: String?,
         videoUrl: String? = null,
         mediaType: String = "PHOTO",
         caption: String = "",
         audience: String = "PUBLIC",
+        music: SelectedMusicClip? = null,
         onDone: () -> Unit = {}
     ) {
+        val closeUids = if (audience == "CLOSE_FRIENDS") {
+            closeFriendsState.value.map { it.friendUid.ifBlank { it.id } }.filter { it.isNotBlank() }
+        } else {
+            emptyList()
+        }
         viewModelScope.launch {
-            socialRepo.createStory(currentProfileOrFallback(), mediaData, videoUrl, mediaType, caption, audience)
+            socialRepo.createStory(
+                profile = currentProfileOrFallback(),
+                mediaData = mediaData,
+                videoUrl = videoUrl,
+                mediaType = mediaType,
+                caption = caption,
+                audience = audience,
+                allowedViewerUids = closeUids,
+                musicTrackId = music?.track?.id,
+                musicTitle = music?.track?.title,
+                musicArtist = music?.track?.artist,
+                musicStartSec = music?.startSec ?: 0,
+                musicClipDurationSec = music?.clipDurationSec ?: 15
+            )
                 .onSuccess {
                     showMessage("Story live for 24 hours!")
                     onDone()
@@ -1059,29 +1213,93 @@ class CircleViewModel(
         if (!_locallyViewedStoryIds.value.contains(story.id)) {
             _locallyViewedStoryIds.value = _locallyViewedStoryIds.value + story.id
         }
-        viewModelScope.launch { socialRepo.markStoryViewed(story) }
+        val viewerName = currentProfileOrFallback().displayName
+        viewModelScope.launch { socialRepo.markStoryViewed(story, viewerName) }
     }
 
     fun reactToStory(story: StoryItem, emoji: String) {
         viewModelScope.launch {
-            socialRepo.reactToStory(story, emoji)
-                .onSuccess {
-                    if (story.authorId != currentUserId) {
-                        val me = currentProfileOrFallback()
-                        userRepo.sendNotification(
-                            recipientId = story.authorId,
-                            senderName = me.displayName,
-                            senderUsername = me.username,
-                            senderAvatarData = me.avatarData,
-                            type = "STORY_REACTION",
-                            title = "${me.displayName} reacted $emoji to your story",
-                            body = story.caption.take(100).ifBlank { "Reacted $emoji to your 24h story" },
-                            targetId = story.id,
-                            dedupeKey = "story_react_${story.id}_$currentUserId"
-                        )
+            val me = currentProfileOrFallback()
+            socialRepo.reactToStory(story, emoji, me.displayName)
+                .onSuccess { resultingEmoji ->
+                    if (resultingEmoji == null) {
+                        showMessage("Reaction removed")
+                    } else {
+                        if (story.authorId != currentUserId) {
+                            userRepo.sendNotification(
+                                recipientId = story.authorId,
+                                senderName = me.displayName,
+                                senderUsername = me.username,
+                                senderAvatarData = me.avatarData,
+                                type = "STORY_REACTION",
+                                title = "${me.displayName} reacted $resultingEmoji to your story",
+                                body = story.caption.take(100).ifBlank { "Reacted $resultingEmoji to your 24h story" },
+                                targetId = story.id,
+                                secondaryTargetId = story.authorId,
+                                dedupeKey = "story_react_${story.id}_$currentUserId"
+                            )
+                        }
+                        showMessage("Reacted $resultingEmoji")
                     }
-                    showMessage("Reacted $emoji")
                 }
+                .onFailure { showMessage(it.localizedMessage ?: "Could not update story reaction.") }
+        }
+    }
+
+    fun replyToStoryInline(story: StoryItem, replyText: String) {
+        val clean = replyText.trim()
+        if (clean.isBlank() || story.authorId == currentUserId) return
+        viewModelScope.launch {
+            val me = currentProfileOrFallback()
+            val isFriend = (friendsState.value as? UiState.Success)?.data?.any { it.friendUid == story.authorId } == true
+            userRepo.openOrCreatePrivateChat(
+                myName = me.displayName,
+                otherUid = story.authorId,
+                otherName = story.authorName,
+                isRequest = !isFriend,
+                isFriend = isFriend
+            ).onSuccess { chatId ->
+                val chatStub = PrivateChat(
+                    id = chatId,
+                    participantUids = listOf(currentUserId, story.authorId).sorted(),
+                    participantNames = mapOf(currentUserId to me.displayName, story.authorId to story.authorName),
+                    isGroup = false
+                )
+                userRepo.sendPrivateMessage(
+                    chat = chatStub,
+                    senderName = me.displayName,
+                    text = clean,
+                    messageType = "STORY_REPLY",
+                    replyToId = story.id,
+                    replyToSnippet = "Story: ${story.caption.take(50).ifBlank { story.mediaType }}"
+                ).onSuccess {
+                    userRepo.sendNotification(
+                        recipientId = story.authorId,
+                        senderName = me.displayName,
+                        senderUsername = me.username,
+                        senderAvatarData = me.avatarData,
+                        type = "STORY_REPLY",
+                        title = "${me.displayName} replied to your story",
+                        body = clean.take(140),
+                        targetId = chatId,
+                        secondaryTargetId = story.authorId
+                    )
+                    showMessage("Reply sent to ${story.authorName}!")
+                }.onFailure { showMessage(it.localizedMessage ?: "Could not send story reply.") }
+            }.onFailure { showMessage(it.localizedMessage ?: "Unable to reply to this story.") }
+        }
+    }
+
+    fun toggleCloseFriend(friend: FriendRecord, isCloseFriend: Boolean) {
+        viewModelScope.launch {
+            socialRepo.setCloseFriend(friend, isCloseFriend)
+                .onSuccess {
+                    showMessage(
+                        if (isCloseFriend) "Added ${friend.displayName} to Close Friends."
+                        else "Removed ${friend.displayName} from Close Friends."
+                    )
+                }
+                .onFailure { showMessage(it.localizedMessage ?: "Could not update Close Friends.") }
         }
     }
 
@@ -1161,22 +1379,70 @@ class CircleViewModel(
     fun followUser(target: PublicProfile) {
         viewModelScope.launch {
             val me = currentProfileOrFallback()
-            socialRepo.followUser(me, target)
+            val needsApproval = target.accountPrivate || target.whoCanFollow == "APPROVAL"
+            if (needsApproval) {
+                socialRepo.sendFollowRequest(me, target)
+                    .onSuccess {
+                        userRepo.sendNotification(
+                            recipientId = target.userId,
+                            senderName = me.displayName,
+                            senderUsername = me.username,
+                            senderAvatarData = me.avatarData,
+                            type = "FOLLOW_REQUEST",
+                            title = "Follow Request",
+                            body = "${me.displayName} (@${me.username}) requested to follow your private account.",
+                            targetId = currentUserId,
+                            dedupeKey = "follow_req_$currentUserId"
+                        )
+                        showMessage("Follow request sent to ${target.displayName}.")
+                    }
+                    .onFailure { showMessage(it.localizedMessage ?: "Could not send follow request.") }
+            } else {
+                socialRepo.followUser(me, target)
+                    .onSuccess {
+                        userRepo.sendNotification(
+                            recipientId = target.userId,
+                            senderName = me.displayName,
+                            senderUsername = me.username,
+                            senderAvatarData = me.avatarData,
+                            type = "FOLLOW",
+                            title = "New Follower",
+                            body = "${me.displayName} started following you.",
+                            targetId = currentUserId,
+                            dedupeKey = "follow_$currentUserId"
+                        )
+                        showMessage("Following ${target.displayName}.")
+                    }
+                    .onFailure { showMessage(it.localizedMessage ?: "Failed to follow user.") }
+            }
+        }
+    }
+
+    fun approveFollowRequest(request: FollowRequest) {
+        viewModelScope.launch {
+            val me = currentProfileOrFallback()
+            socialRepo.approveFollowRequest(me, request)
                 .onSuccess {
                     userRepo.sendNotification(
-                        recipientId = target.userId,
+                        recipientId = request.fromUid,
                         senderName = me.displayName,
                         senderUsername = me.username,
                         senderAvatarData = me.avatarData,
-                        type = "FOLLOW",
-                        title = "New Follower",
-                        body = "${me.displayName} started following you.",
-                        targetId = currentUserId,
-                        dedupeKey = "follow_$currentUserId"
+                        type = "FOLLOW_ACCEPTED",
+                        title = "Follow Request Approved",
+                        body = "${me.displayName} approved your follow request.",
+                        targetId = currentUserId
                     )
-                    showMessage("Following ${target.displayName}.")
+                    showMessage("Approved ${request.fromName}'s follow request.")
                 }
-                .onFailure { showMessage(it.localizedMessage ?: "Failed to follow user.") }
+                .onFailure { showMessage(it.localizedMessage ?: "Failed to approve follow request.") }
+        }
+    }
+
+    fun rejectFollowRequest(requestId: String) {
+        viewModelScope.launch {
+            socialRepo.rejectFollowRequest(requestId)
+                .onSuccess { showMessage("Follow request declined.") }
         }
     }
 
@@ -1748,7 +2014,8 @@ class CircleViewModel(
                 myName = currentProfileOrFallback().displayName,
                 otherUid = otherUid,
                 otherName = otherName,
-                isRequest = !isFriend
+                isRequest = !isFriend,
+                isFriend = isFriend
             ).onSuccess { chatId ->
                 selectPrivateChat(chatId)
                 onOpened(chatId)
@@ -1818,8 +2085,22 @@ class CircleViewModel(
         }
     }
 
+    fun markChatDelivered(chatId: String) {
+        viewModelScope.launch { userRepo.markChatDelivered(chatId) }
+    }
+
     fun updateTypingIndicator(chat: PrivateChat, typing: Boolean) {
-        viewModelScope.launch { userRepo.markChatReadAndTyping(chat.id, chat.participantUids, typing) }
+        val sendReadReceipt = (userProfileState.value as? UiState.Success)?.data?.showReadReceipts ?: true
+        typingClearJob?.cancel()
+        viewModelScope.launch {
+            userRepo.markChatReadAndTyping(chat.id, chat.participantUids, typing, sendReadReceipt)
+        }
+        if (typing) {
+            typingClearJob = viewModelScope.launch {
+                delay(4_500L)
+                userRepo.markChatReadAndTyping(chat.id, chat.participantUids, typing = false, sendReadReceipt = sendReadReceipt)
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1856,13 +2137,25 @@ class CircleViewModel(
         whoCanFriendRequest: String,
         whoCanFollow: String,
         whoCanSeeFriends: String,
-        whoCanMessage: String
+        whoCanMessage: String,
+        showLastSeen: Boolean = true,
+        whoCanReplyToStories: String = "EVERYONE"
     ) {
         viewModelScope.launch {
             userRepo.updatePrivacySettings(
-                accountPrivate, showOnlineStatus, showReadReceipts,
-                whoCanFriendRequest, whoCanFollow, whoCanSeeFriends, whoCanMessage
-            ).onSuccess { showMessage("Privacy settings saved.") }
+                accountPrivate = accountPrivate,
+                showOnlineStatus = showOnlineStatus,
+                showReadReceipts = showReadReceipts,
+                whoCanFriendRequest = whoCanFriendRequest,
+                whoCanFollow = whoCanFollow,
+                whoCanSeeFriends = whoCanSeeFriends,
+                whoCanMessage = whoCanMessage,
+                showLastSeen = showLastSeen,
+                whoCanReplyToStories = whoCanReplyToStories
+            ).onSuccess {
+                PresenceManager.updatePrivacyPrefs(showOnlineStatus, showLastSeen)
+                showMessage("Privacy settings saved.")
+            }
         }
     }
 
@@ -1953,26 +2246,61 @@ class CircleViewModel(
     }
 
     suspend fun setOfflineBeforeSignOut() {
+        PresenceManager.onUserSigningOut()
         userRepo.setOnlineStatus(false)
     }
 
     // -------------------------------------------------------------------------
-    // CIRCLE AI ASSISTANT (REAL STREAMING FIREBASE AI LOGIC)
+    // CIRCLE AI ASSISTANT (REAL STREAMING FIREBASE AI LOGIC + PERSISTED THREADS)
     // -------------------------------------------------------------------------
 
     fun clearAiAssistantError() { _aiChatError.value = null }
 
-    fun clearAiAssistantChat() {
+    fun startNewAiConversation() {
         aiChatJob?.cancel()
         aiChatJob = null
         _aiChatLoading.value = false
         _aiChatError.value = null
         _aiChatMessages.value = emptyList()
+        _activeAiConversationId.value = "ai_${UUID.randomUUID().toString().take(12)}"
+        lastAiPrompt = null
+    }
+
+    fun clearAiAssistantChat() {
+        startNewAiConversation()
+    }
+
+    fun loadAiConversation(summary: AiConversationSummary) {
+        aiChatJob?.cancel()
+        aiChatJob = null
+        _aiChatLoading.value = false
+        _aiChatError.value = null
+        _activeAiConversationId.value = summary.id
+        _aiChatMessages.value = summary.messages
+    }
+
+    fun deleteAiConversation(conversationId: String) {
+        viewModelScope.launch {
+            aiAssistantRepo.deleteConversation(currentUserId, conversationId)
+            if (_activeAiConversationId.value == conversationId) {
+                startNewAiConversation()
+            }
+            showMessage("Conversation deleted.")
+        }
+    }
+
+    fun retryLastAiAssistantPrompt() {
+        val retryText = lastAiPrompt ?: return
+        // Remove any trailing unanswered user turn before retrying
+        val trimmed = _aiChatMessages.value.dropLastWhile { it.isUser || it.text.isBlank() }
+        _aiChatMessages.value = trimmed
+        sendAiAssistantPrompt(retryText)
     }
 
     fun sendAiAssistantPrompt(prompt: String) {
         val clean = prompt.trim()
         if (clean.isBlank() || _aiChatLoading.value) return
+        lastAiPrompt = clean
         val priorHistory = _aiChatMessages.value
         val userMsg = AiChatMessage(
             id = "u_${UUID.randomUUID()}",
@@ -1999,9 +2327,16 @@ class CircleViewModel(
                         else msg
                     }
                 }
-                _aiChatMessages.value = _aiChatMessages.value.map { msg ->
+                val completedList = _aiChatMessages.value.map { msg ->
                     if (msg.id == assistantMsgId) msg.copy(isStreaming = false) else msg
                 }
+                _aiChatMessages.value = completedList
+                // Persist completed conversation thread to Firestore (Spark-compatible)
+                aiAssistantRepo.saveConversation(
+                    userId = currentUserId,
+                    conversationId = _activeAiConversationId.value,
+                    messages = completedList
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -2146,7 +2481,7 @@ class CircleViewModel(
                     socialRepo = SocialGraphAndFeedRepository(db),
                     superAdminRepo = SuperAdminRepository(db),
                     aiImageRepo = AiImageRepository(),
-                    aiAssistantRepo = AiAssistantRepository()
+                    aiAssistantRepo = AiAssistantRepository(db)
                 )
             }
         }
